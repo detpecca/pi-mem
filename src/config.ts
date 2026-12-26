@@ -98,7 +98,7 @@ export function normalizeConfig(raw: unknown): MemoryConfig {
 				0,
 				1,
 			),
-			llmMergeLow: asNumber(sleepRaw.llmMergeLow, DEFAULT_SLEEP.llmMergeLow, 0, 1),
+			llmMergeLow: asNumber(sleepRaw.llmMergeLow, DEFAULT_SLEEP.llmMergeLow, 0.5, 1),
 			llmEnabled: asBoolean(sleepRaw.llmEnabled, DEFAULT_SLEEP.llmEnabled),
 			llmBatchSize: Math.round(asNumber(sleepRaw.llmBatchSize, DEFAULT_SLEEP.llmBatchSize, 2, 50)),
 		},

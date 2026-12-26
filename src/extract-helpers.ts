@@ -42,12 +42,7 @@ export function findSlidingWindowExactDuplicate<T extends { content: string; met
 
 export function parseMemoryOperations(text: string): ParsedMemoryOp[] {
 	const arrayMatch = text.match(/\[[\s\S]*\]/);
-	if (!arrayMatch) {
-		if (!text.includes("NO_MEMORY") && text.trim()) {
-			return [{ content: text.trim(), durability: "permanent", operation: "add" }];
-		}
-		return [];
-	}
+	if (!arrayMatch) return [];
 	try {
 		const parsed = JSON.parse(arrayMatch[0]) as unknown;
 		if (!Array.isArray(parsed)) return [];

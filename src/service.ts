@@ -18,7 +18,10 @@ export class MemoryService {
 	private sleep: MemorySleep | null = null;
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private ctx: ExtensionContext | null = null;
-	private pending: Promise<unknown> = Promise.resolve();
+	private pending = new Set<Promise<unknown>>();
+	private extractChain: Promise<unknown> = Promise.resolve();
+	private abort = new AbortController();
+	private closed = false;
 
 	constructor(agentDir: string) {
 		this.agentDir = agentDir;
@@ -26,6 +29,8 @@ export class MemoryService {
 	}
 
 	open(ctx: ExtensionContext): void {
+		this.closed = false;
+		this.abort = new AbortController();
 		this.ctx = ctx;
 		this.config = loadConfig(this.agentDir);
 		if (!this.store) this.store = new MemoryStore(memoryDbPath(this.agentDir));
@@ -42,20 +47,23 @@ export class MemoryService {
 		}
 		if (!this.timer) {
 			this.timer = setInterval(() => {
-				void this.maybeScheduledSleep();
+				this.track(this.maybeScheduledSleep());
 			}, 60_000);
 			this.timer.unref?.();
 		}
-		void this.maybeScheduledSleep();
-		void this.fillVectors();
+		this.track(this.maybeScheduledSleep());
+		this.track(this.fillVectors());
 	}
 
 	async close(): Promise<void> {
+		this.closed = true;
 		if (this.timer) {
 			clearInterval(this.timer);
 			this.timer = null;
 		}
-		await this.pending.catch(() => undefined);
+		this.abort.abort();
+		const wait = Promise.allSettled([...this.pending]);
+		await Promise.race([wait, new Promise((resolve) => setTimeout(resolve, 5_000))]);
 		this.store?.close();
 		this.store = null;
 		this.sleep = null;
@@ -63,7 +71,13 @@ export class MemoryService {
 	}
 
 	private track(job: Promise<unknown>): void {
-		this.pending = this.pending.then(() => job).catch(() => undefined);
+		this.pending.add(job);
+		void job.finally(() => this.pending.delete(job));
+	}
+
+	private ensureOpen(): MemoryStore {
+		if (!this.store || this.closed) throw new Error("Memory store is not open");
+		return this.store;
 	}
 
 	reloadConfig(): MemoryConfig {
@@ -83,7 +97,9 @@ export class MemoryService {
 
 	completer(): Completer | null {
 		if (!this.ctx) return null;
-		return createToolCompleter(this.ctx, this.config);
+		const complete = createToolCompleter(this.ctx, this.config);
+		if (!complete) return null;
+		return (system, user, options) => complete(system, user, { ...options, signal: options?.signal ?? this.abort.signal });
 	}
 
 	embedder(): Embedder | null {
@@ -92,7 +108,7 @@ export class MemoryService {
 		const config = this.config;
 		return async (text, signal) => {
 			const auth = await resolveEmbeddingAuth(ctx, config);
-			return embedText(text, config.embedding, auth, signal);
+			return embedText(text, config.embedding, auth, signal ?? this.abort.signal);
 		};
 	}
 
@@ -105,7 +121,7 @@ export class MemoryService {
 			return { context: "", used: [] as MemoryWithScore[], mode: "none" as const };
 		}
 		const project = this.project(cwd);
-		return retrieveMemories({
+		const job = retrieveMemories({
 			store: this.store,
 			config: this.config,
 			query,
@@ -114,12 +130,14 @@ export class MemoryService {
 			embed: this.embedder(),
 			embeddingModel: embeddingKey(this.config.embedding),
 		});
+		this.track(job);
+		return job;
 	}
 
 	async search(query: string, cwd: string, limit?: number) {
-		if (!this.store) return [];
+		if (!this.store || !this.active()) return [];
 		const project = this.project(cwd);
-		return searchMemories({
+		const job = searchMemories({
 			store: this.store,
 			config: this.config,
 			query,
@@ -128,13 +146,16 @@ export class MemoryService {
 			embeddingModel: embeddingKey(this.config.embedding),
 			limit,
 		});
+		this.track(job);
+		return job;
 	}
 
 	async add(content: string, cwd: string, durability: "permanent" | "temporary" = "permanent", source: "manual" | "chat" = "manual") {
-		if (!this.store) throw new Error("Memory store is not open");
+		if (!this.active()) throw new Error("Memory is disabled or paused");
+		const store = this.ensureOpen();
 		const project = this.project(cwd);
-		return addMemoryWithDedup({
-			store: this.store,
+		const job = addMemoryWithDedup({
+			store,
 			content,
 			complete: this.completer(),
 			embed: this.embedder(),
@@ -147,16 +168,29 @@ export class MemoryService {
 				projectName: project.name,
 			},
 		});
+		this.track(job);
+		return job;
 	}
 
-	async forget(query: string) {
-		if (!this.store) return [];
-		return deleteMemoriesByQuery({
+	async forget(query: string, cwd?: string) {
+		if (!this.store || !this.active()) return [];
+		const project = cwd ? this.project(cwd) : undefined;
+		const job = deleteMemoriesByQuery({
 			store: this.store,
 			query,
 			complete: this.completer(),
 			embed: this.embedder(),
+			embeddingModel: embeddingKey(this.config.embedding),
+			projectPath: project?.path,
+			archivedBy: "manual",
 		});
+		this.track(job);
+		return job;
+	}
+
+	archiveById(id: string): boolean {
+		if (!this.store || !this.active()) return false;
+		return this.store.archiveMemories([id], "manual", "manual") > 0;
 	}
 
 	async extract(turns: ConversationTurn[], cwd: string, sessionId?: string, messageId?: string) {
@@ -164,43 +198,49 @@ export class MemoryService {
 			return { created: [], deleted: [] };
 		}
 		const project = this.project(cwd);
-		const job = extractFromConversation({
-			store: this.store,
-			config: this.config,
-			turns,
-			complete: this.completer(),
-			embed: this.embedder(),
-			embeddingModel: embeddingKey(this.config.embedding),
-			sessionId,
-			messageId,
-			projectPath: project.path,
-			projectName: project.name,
-		});
+		const job = this.extractChain.then(() =>
+			extractFromConversation({
+				store: this.store!,
+				config: this.config,
+				turns,
+				complete: this.completer(),
+				embed: this.embedder(),
+				embeddingModel: embeddingKey(this.config.embedding),
+				sessionId,
+				messageId,
+				projectPath: project.path,
+				projectName: project.name,
+			}),
+		);
+		this.extractChain = job.catch(() => undefined);
 		this.track(job);
 		return job;
 	}
 
 	async runSleep(trigger: "manual" | "scheduled") {
 		if (!this.sleep) throw new Error("Memory sleep is not ready");
-		return this.sleep.run(trigger);
+		const job = this.sleep.run(trigger);
+		this.track(job);
+		return job;
 	}
 
 	async rebuild(onProgress?: (current: number, total: number) => void) {
-		if (!this.store) throw new Error("Memory store is not open");
+		const store = this.ensureOpen();
 		const embed = this.embedder();
 		if (!embed) throw new Error("No embedding model available");
-		return rebuildEmbeddings({
-			store: this.store,
+		const job = rebuildEmbeddings({
+			store,
 			embed,
 			embeddingModel: embeddingKey(this.config.embedding),
 			onProgress,
 		});
+		this.track(job);
+		return job;
 	}
 
 	needsRebuild(): boolean {
 		if (!this.store) return false;
-		const stored = this.store.getStoredEmbeddingModel();
-		return Boolean(stored && stored !== embeddingKey(this.config.embedding) && this.store.hasSearchableMemories());
+		return this.store.needsRebuild(embeddingKey(this.config.embedding));
 	}
 
 	private async maybeScheduledSleep(): Promise<void> {

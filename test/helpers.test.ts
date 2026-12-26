@@ -52,6 +52,10 @@ describe("extraction helpers", () => {
 		]);
 	});
 
+	it("does not store a natural-language reply as a memory", () => {
+		assert.deepEqual(parseMemoryOperations("Nothing in this conversation is worth remembering."), []);
+	});
+
 	it("treats overlapping exact text as a sliding-window duplicate", () => {
 		const metadata = { originAnchors: [{ messageId: "m1", sentAt: "2026-01-01T00:00:00.000Z", timeZone: "UTC" }] };
 		const hit = findSlidingWindowExactDuplicate("User likes Go", metadata, [

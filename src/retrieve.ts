@@ -35,26 +35,21 @@ export async function retrieveMemories(options: {
 	}
 	if (store.countMemories() === 0) return { context: "", used: [], mode: "none" };
 
-	const storedModel = store.getStoredEmbeddingModel();
-	const canVector =
-		Boolean(options.embed) && store.hasSearchableMemories() && (!storedModel || storedModel === options.embeddingModel);
+	const canVector = Boolean(options.embed) && store.hasCompatibleEmbeddings(options.embeddingModel) && !store.needsRebuild(options.embeddingModel);
 
 	if (canVector && options.embed) {
 		try {
-			const searchQuery =
-				store.hasSearchableMemories() && config.queryRewriting
-					? await rewriteQuery(query, options.complete, true)
-					: query;
+			const searchQuery = config.queryRewriting ? await rewriteQuery(query, options.complete, true) : query;
 			const vector = await options.embed(searchQuery);
 			const used = store.searchByVector(vector, {
 				limit: config.maxRetrievedMemories,
 				threshold: config.similarityThreshold,
 				projectPath,
+				embeddingModel: options.embeddingModel,
 			});
 			if (used.length > 0) {
 				return { context: formatMemoriesForContext(used, projectPath), used, mode: "vector" };
 			}
-			return { context: "", used: [], mode: "vector" };
 		} catch {
 			/* fall through to words */
 		}
@@ -78,15 +73,16 @@ export async function searchMemories(options: {
 	limit?: number;
 }): Promise<MemoryWithScore[]> {
 	const limit = options.limit ?? options.config.maxRetrievedMemories;
-	const storedModel = options.store.getStoredEmbeddingModel();
-	if (options.embed && options.store.hasSearchableMemories() && (!storedModel || storedModel === options.embeddingModel)) {
+	if (options.embed && options.store.hasCompatibleEmbeddings(options.embeddingModel) && !options.store.needsRebuild(options.embeddingModel)) {
 		try {
 			const vector = await options.embed(options.query);
-			return options.store.searchByVector(vector, {
+			const hits = options.store.searchByVector(vector, {
 				limit,
 				threshold: 0,
 				projectPath: options.projectPath,
+				embeddingModel: options.embeddingModel,
 			});
+			if (hits.length > 0) return hits;
 		} catch {
 			/* fall through */
 		}

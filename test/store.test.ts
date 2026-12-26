@@ -49,6 +49,42 @@ describe("MemoryStore", () => {
 		assert.equal(store.findExpiredTemporary(30).length, 1);
 		store.close();
 	});
+
+	it("keeps same-text memories from different projects", () => {
+		const store = tempStore();
+		store.addMemory("Use pnpm for installs", { metadata: { projectPath: "/repo/a" } });
+		store.addMemory("Use pnpm for installs", { metadata: { projectPath: "/repo/b" } });
+		assert.equal(store.findExactDuplicateGroups().length, 0);
+		store.close();
+	});
+
+	it("does not treat mixed embedding models as rebuilt", () => {
+		const store = tempStore();
+		const first = store.addMemory("User prefers pnpm", {
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("User likes Go", {
+			embedding: [0, 1],
+			embeddingModel: "openai/text-embedding-3-large",
+		});
+		assert.equal(store.needsRebuild("openai/text-embedding-3-large"), true);
+		const hits = store.searchByVector([0, 1], {
+			limit: 5,
+			threshold: 0.1,
+			embeddingModel: "openai/text-embedding-3-large",
+		});
+		assert.equal(hits.length, 1);
+		assert.notEqual(hits[0]?.id, first.id);
+		store.close();
+	});
+
+	it("matches memories by id prefix", () => {
+		const store = tempStore();
+		const memory = store.addMemory("User prefers pnpm");
+		assert.equal(store.findByIdPrefix(memory.id.slice(0, 8))[0]?.id, memory.id);
+		store.close();
+	});
 });
 
 describe("MemorySleep", () => {

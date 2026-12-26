@@ -27,18 +27,39 @@ async function embedOrNull(embed: Embedder | null, text: string): Promise<number
 	}
 }
 
+function sameProject(memory: Memory, projectPath?: string): boolean {
+	if (!projectPath) return true;
+	return !memory.metadata.projectPath || memory.metadata.projectPath === projectPath;
+}
+
 async function findCandidates(
 	store: MemoryStore,
 	text: string,
 	embed: Embedder | null,
 	limit: number,
 	threshold: number,
+	options?: { vector?: number[] | null; embeddingModel?: string; projectPath?: string },
 ): Promise<Array<Memory & { score: number }>> {
-	const vector = await embedOrNull(embed, text);
-	if (vector && store.hasSearchableMemories()) {
-		return store.searchByVector(vector, { limit, threshold, touch: false });
+	const vector = options?.vector === undefined ? await embedOrNull(embed, text) : options.vector;
+	const hits =
+		vector && store.hasCompatibleEmbeddings(options?.embeddingModel ?? "", vector.length)
+			? store.searchByVector(vector, {
+					limit: Math.max(limit * 3, limit),
+					threshold,
+					touch: false,
+					embeddingModel: options?.embeddingModel,
+					projectPath: options?.projectPath,
+				})
+			: store.searchByWords(text, { limit: Math.max(limit * 3, limit), touch: false, projectPath: options?.projectPath });
+	return hits.filter((memory) => sameProject(memory, options?.projectPath)).slice(0, limit);
+}
+
+function archiveDeleted(store: MemoryStore, memories: Memory[], archivedBy: string): Memory[] {
+	const deleted: Memory[] = [];
+	for (const memory of memories) {
+		if (store.archiveMemories([memory.id], "manual", archivedBy) > 0) deleted.push(memory);
 	}
-	return store.searchByWords(text, { limit, touch: false });
+	return deleted;
 }
 
 export async function addMemoryWithDedup(options: {
@@ -54,7 +75,12 @@ export async function addMemoryWithDedup(options: {
 	const trimmed = options.content.trim();
 	if (!trimmed) return { memory: null, skipped: true, reason: "empty content" };
 	const vector = await embedOrNull(options.embed, trimmed);
-	const candidates = await findCandidates(options.store, trimmed, options.embed, 5, 0.3);
+	const projectPath = typeof options.metadata?.projectPath === "string" ? options.metadata.projectPath : undefined;
+	const candidates = await findCandidates(options.store, trimmed, options.embed, 5, 0.3, {
+		vector,
+		embeddingModel: options.embeddingModel,
+		projectPath,
+	});
 	if (candidates.length > 0) {
 		const exact = findSlidingWindowExactDuplicate(trimmed, options.metadata, candidates);
 		if (exact) {
@@ -113,18 +139,23 @@ export async function deleteMemoriesByQuery(options: {
 	embed: Embedder | null;
 	limit?: number;
 	threshold?: number;
+	embeddingModel?: string;
+	projectPath?: string;
+	archivedBy?: string;
 }): Promise<Memory[]> {
-	const candidates = await findCandidates(options.store, options.query, options.embed, options.limit ?? 10, options.threshold ?? 0);
+	const candidates = await findCandidates(options.store, options.query, options.embed, options.limit ?? 10, options.threshold ?? 0, {
+		embeddingModel: options.embeddingModel,
+		projectPath: options.projectPath,
+	});
 	if (candidates.length === 0) return [];
-	let selected = candidates;
-	if (options.complete) {
-		const candidateList = candidates
-			.map((memory, i) => {
-				const durability = memory.metadata.durability === "temporary" ? "[temporary]" : "[permanent]";
-				return `${i + 1}. ${durability} ${memory.content}`;
-			})
-			.join("\n");
-		const prompt = `The user wants to delete memories about: "${options.query}"
+	if (!options.complete) return [];
+	const candidateList = candidates
+		.map((memory, i) => {
+			const durability = memory.metadata.durability === "temporary" ? "[temporary]" : "[permanent]";
+			return `${i + 1}. ${durability} ${memory.content}`;
+		})
+		.join("\n");
+	const prompt = `The user wants to delete memories about: "${options.query}"
 
 Here are the candidate memories from the database:
 ${candidateList}
@@ -134,20 +165,14 @@ If none should be deleted, respond with [].
 Example response: [1, 3, 5] or []
 
 Be precise - only select memories that truly match what the user wants to delete.`;
-		try {
-			const indices = parseIndexArray(await options.complete("You decide which stored memories to delete.", prompt));
-			selected = indices.map((index) => candidates[index - 1]).filter((memory): memory is (typeof candidates)[number] => Boolean(memory));
-		} catch {
-			selected = candidates.filter((memory) => memory.score >= (options.threshold ?? 0.7));
-		}
-	} else {
-		selected = candidates.filter((memory) => memory.score >= (options.threshold ?? 0.3)).slice(0, options.limit ?? 5);
+	let selected: typeof candidates = [];
+	try {
+		const indices = parseIndexArray(await options.complete("You decide which stored memories to delete.", prompt));
+		selected = indices.map((index) => candidates[index - 1]).filter((memory): memory is (typeof candidates)[number] => Boolean(memory));
+	} catch {
+		return [];
 	}
-	const deleted: Memory[] = [];
-	for (const memory of selected) {
-		if (options.store.deleteMemory(memory.id)) deleted.push(memory);
-	}
-	return deleted;
+	return archiveDeleted(options.store, selected, options.archivedBy ?? "extract");
 }
 
 export async function extractFromConversation(options: {
@@ -165,10 +190,31 @@ export async function extractFromConversation(options: {
 	const empty: ExtractResult = { created: [], deleted: [] };
 	if (!options.config.enabled || !options.config.autoSummarize || !options.complete) return empty;
 	if (options.turns.length < 2) return empty;
-	if (options.sessionId && options.messageId && options.store.wasExtracted(options.sessionId, options.messageId)) {
+	if (options.sessionId && options.messageId && !options.store.claimExtraction(options.sessionId, options.messageId)) {
 		return empty;
 	}
 
+	try {
+		return await extractClaimed(options);
+	} catch (error) {
+		if (options.sessionId && options.messageId) options.store.releaseExtraction(options.sessionId, options.messageId);
+		throw error;
+	}
+}
+
+async function extractClaimed(options: {
+	store: MemoryStore;
+	config: MemoryConfig;
+	turns: ConversationTurn[];
+	complete: Completer | null;
+	embed: Embedder | null;
+	embeddingModel: string;
+	sessionId?: string;
+	messageId?: string;
+	projectPath?: string;
+	projectName?: string;
+}): Promise<ExtractResult> {
+	const complete = options.complete!;
 	const recent = options.turns.slice(-4);
 	const lines = recent.map((turn) => `${turn.role}: ${turn.text}`);
 	const userWords = recent.filter((turn) => turn.role === "user").map((turn) => turn.text).join("\n");
@@ -181,7 +227,7 @@ export async function extractFromConversation(options: {
 		.map((turn) => ({ messageId: turn.id, sentAt: turn.sentAt, timeZone: turn.timeZone }));
 
 	let operations = parseMemoryOperations(
-		await options.complete(
+		await complete(
 			MEMORY_SUMMARIZATION_PROMPT + memoryLanguageLine(language),
 			formatExtractionPrompt(lines),
 		),
@@ -195,8 +241,11 @@ export async function extractFromConversation(options: {
 		const removed = await deleteMemoriesByQuery({
 			store: options.store,
 			query: op.content,
-			complete: options.complete,
+			complete,
 			embed: options.embed,
+			embeddingModel: options.embeddingModel,
+			projectPath: options.projectPath,
+			archivedBy: "extract",
 		});
 		for (const memory of removed) deleted.push({ id: memory.id, content: memory.content });
 	}
@@ -205,7 +254,7 @@ export async function extractFromConversation(options: {
 		const result = await addMemoryWithDedup({
 			store: options.store,
 			content: op.content,
-			complete: options.complete,
+			complete,
 			embed: options.embed,
 			embeddingModel: options.embeddingModel,
 			sessionId: options.sessionId,
@@ -224,14 +273,13 @@ export async function extractFromConversation(options: {
 	await cleanupTemporaryMemories({
 		store: options.store,
 		conversationText: lines.join("\n\n"),
-		complete: options.complete,
+		complete,
 		embed: options.embed,
 		deleted,
+		embeddingModel: options.embeddingModel,
+		projectPath: options.projectPath,
 	});
 
-	if (options.sessionId && options.messageId) {
-		options.store.markExtracted(options.sessionId, options.messageId);
-	}
 	return { created, deleted };
 }
 
@@ -241,8 +289,13 @@ async function cleanupTemporaryMemories(options: {
 	complete: Completer;
 	embed: Embedder | null;
 	deleted: ExtractResult["deleted"];
+	embeddingModel?: string;
+	projectPath?: string;
 }): Promise<void> {
-	const related = await findCandidates(options.store, options.conversationText, options.embed, 20, 0.3);
+	const related = await findCandidates(options.store, options.conversationText, options.embed, 20, 0.3, {
+		embeddingModel: options.embeddingModel,
+		projectPath: options.projectPath,
+	});
 	const temporary = related.filter((memory) => memory.metadata.durability === "temporary");
 	if (temporary.length === 0) return;
 	const now = new Date();
@@ -261,7 +314,9 @@ ${memoryList}`;
 		for (const id of ids) {
 			const memory = options.store.getMemory(id);
 			if (!memory || memory.metadata.durability !== "temporary") continue;
-			if (options.store.deleteMemory(id)) options.deleted.push({ id: memory.id, content: memory.content });
+			if (options.store.archiveMemories([id], "manual", "extract") > 0) {
+				options.deleted.push({ id: memory.id, content: memory.content });
+			}
 		}
 	} catch {
 		/* cleanup is best-effort */

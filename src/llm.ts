@@ -13,17 +13,31 @@ function assistantText(message: { content: Array<{ type: string; text?: string }
 		.trim();
 }
 
+export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+
+function abortSignal(timeoutMs: number, upstream?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const onAbort = () => controller.abort();
+	if (upstream) {
+		if (upstream.aborted) controller.abort();
+		else upstream.addEventListener("abort", onAbort, { once: true });
+	}
+	return {
+		signal: controller.signal,
+		dispose: () => {
+			clearTimeout(timer);
+			upstream?.removeEventListener("abort", onAbort);
+		},
+	};
+}
+
 export function createToolCompleter(ctx: ExtensionContext, config: MemoryConfig): Completer | null {
 	const model = resolveToolModel(ctx, config);
 	if (!model) return null;
 	return async (system, user, options) => {
-		const timeout = options?.timeoutMs;
-		const controller = timeout ? new AbortController() : null;
-		const timer = timeout && controller ? setTimeout(() => controller.abort(), timeout) : null;
-		const signal = options?.signal ?? controller?.signal;
-		if (options?.signal && controller) {
-			options.signal.addEventListener("abort", () => controller.abort(), { once: true });
-		}
+		const timeout = options?.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+		const { signal, dispose } = abortSignal(timeout, options?.signal);
 		try {
 			const stream = ctx.modelRegistry.streamSimple(
 				model,
@@ -36,7 +50,7 @@ export function createToolCompleter(ctx: ExtensionContext, config: MemoryConfig)
 			const message = await stream.result();
 			return assistantText(message);
 		} finally {
-			if (timer) clearTimeout(timer);
+			dispose();
 		}
 	};
 }

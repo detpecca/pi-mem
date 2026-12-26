@@ -82,6 +82,9 @@ export default function (pi: ExtensionAPI) {
 			limit: Type.Optional(Type.Number({ description: "Maximum memories to return (1-20)" })),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (!service.active()) {
+				return { content: [{ type: "text", text: "Memory is disabled or paused." }], details: { count: 0 } };
+			}
 			const results = await service.search(params.query, ctx.cwd, params.limit);
 			const text =
 				results.length === 0
@@ -113,6 +116,9 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 			durability: Type.Optional(StringEnum(["permanent", "temporary"] as const)),
 		}),
 		async execute(_id, params, _signal, _onUpdate, ctx) {
+			if (!service.active()) {
+				return { content: [{ type: "text", text: "Memory is disabled or paused." }], details: { skipped: true } };
+			}
 			if (params.operation === "add") {
 				const durability = params.durability === "temporary" ? "temporary" : "permanent";
 				const result = await service.add(params.content, ctx.cwd, durability, "manual");
@@ -121,7 +127,7 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 					: `Remembered: ${result.memory?.content ?? params.content}`;
 				return { content: [{ type: "text", text }], details: { skipped: result.skipped, id: result.memory?.id } };
 			}
-			const deleted = await service.forget(params.content);
+			const deleted = await service.forget(params.content, ctx.cwd);
 			const text =
 				deleted.length === 0
 					? "No matching memories were deleted."
@@ -179,6 +185,10 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						notify(ctx, "Usage: /memory search <query>", "warning");
 						return;
 					}
+					if (!service.active()) {
+						notify(ctx, "Memory is disabled or paused.", "warning");
+						return;
+					}
 					const results = await service.search(tail, ctx.cwd, 10);
 					notify(
 						ctx,
@@ -193,6 +203,10 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						notify(ctx, "Usage: /memory add <text>", "warning");
 						return;
 					}
+					if (!service.active()) {
+						notify(ctx, "Memory is disabled or paused.", "warning");
+						return;
+					}
 					const result = await service.add(tail, ctx.cwd, "permanent", "manual");
 					notify(ctx, result.skipped ? `Not stored: ${result.reason ?? "duplicate"}` : `Remembered: ${tail}`);
 					return;
@@ -202,13 +216,18 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						notify(ctx, "Usage: /memory forget <id or query>", "warning");
 						return;
 					}
-					if (service.store?.getMemory(tail)) {
-						service.store.deleteMemory(tail);
-						notify(ctx, `Deleted memory ${tail}.`);
+					const matches = service.store?.findByIdPrefix(tail) ?? [];
+					if (matches.length === 1) {
+						service.archiveById(matches[0].id);
+						notify(ctx, `Archived memory ${matches[0].id}. Restore it with /memory restore.`);
 						return;
 					}
-					const deleted = await service.forget(tail);
-					notify(ctx, deleted.length === 0 ? "No matching memories were deleted." : `Deleted ${deleted.length} memories.`);
+					if (matches.length > 1) {
+						notify(ctx, `Ambiguous memory id prefix ${tail}. Use a longer id.`, "warning");
+						return;
+					}
+					const deleted = await service.forget(tail, ctx.cwd);
+					notify(ctx, deleted.length === 0 ? "No matching memories were deleted." : `Archived ${deleted.length} memories.`);
 					return;
 				}
 				if (command === "model") {

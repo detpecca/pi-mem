@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+import { deleteMemoriesByQuery, extractFromConversation } from "../src/extract.ts";
+import { retrieveMemories } from "../src/retrieve.ts";
+import { rebuildEmbeddings } from "../src/sleep.ts";
+import { MemoryStore } from "../src/store.ts";
+
+function tempStore(): MemoryStore {
+	const dir = mkdtempSync(join(tmpdir(), "pi-mem-"));
+	return new MemoryStore(join(dir, "memory.db"));
+}
+
+describe("review fixes", () => {
+	it("falls back to word search after the embedding model changes", async () => {
+		const store = tempStore();
+		store.addMemory("这个仓库使用 pnpm 作为包管理器", {
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("User likes Go", {
+			embedding: [0, 1],
+			embeddingModel: "openai/text-embedding-3-large",
+		});
+		const result = await retrieveMemories({
+			store,
+			config: DEFAULT_CONFIG,
+			query: "包管理器是什么",
+			complete: null,
+			embed: async () => [0, 1],
+			embeddingModel: "openai/text-embedding-3-large",
+		});
+		assert.equal(result.mode, "words");
+		assert.match(result.context, /pnpm/);
+		assert.equal(store.needsRebuild("openai/text-embedding-3-large"), true);
+		store.close();
+	});
+
+	it("archives extracted deletions instead of hard-deleting them", async () => {
+		const store = tempStore();
+		const memory = store.addMemory("用户喜欢喝咖啡", { metadata: { durability: "permanent" } });
+		const complete = async (_system: string, user: string) => {
+			if (user.includes("Extract memories")) {
+				return '[{"operation":"delete","content":"用户喜欢喝咖啡"}]';
+			}
+			if (user.includes("which") || user.includes("Which memories should be deleted")) return "[1]";
+			return "[]";
+		};
+		const result = await extractFromConversation({
+			store,
+			config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+			turns: [
+				{ id: "u1", role: "user", text: "忘掉我喜欢喝咖啡", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+				{ id: "a1", role: "assistant", text: "好的。", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+			],
+			complete,
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+			sessionId: "s1",
+			messageId: "a1",
+		});
+		assert.equal(result.deleted[0]?.id, memory.id);
+		assert.equal(store.getMemory(memory.id), null);
+		assert.equal(store.listArchive(10)[0]?.originalId, memory.id);
+		store.close();
+	});
+
+	it("does not delete memories when the delete judge fails", async () => {
+		const store = tempStore();
+		store.addMemory("用户喜欢喝咖啡");
+		const deleted = await deleteMemoriesByQuery({
+			store,
+			query: "咖啡",
+			complete: async () => {
+				throw new Error("timeout");
+			},
+			embed: null,
+		});
+		assert.equal(deleted.length, 0);
+		assert.equal(store.countMemories(), 1);
+		store.close();
+	});
+
+	it("keeps old embeddings if rebuild fails midway", async () => {
+		const store = tempStore();
+		store.addMemory("one", { embedding: [1, 0, 0], embeddingModel: "old/model" });
+		store.addMemory("two", { embedding: [0, 1, 0], embeddingModel: "old/model" });
+		let calls = 0;
+		await assert.rejects(() =>
+			rebuildEmbeddings({
+				store,
+				embeddingModel: "new/model",
+				embed: async () => {
+					calls++;
+					if (calls > 1) throw new Error("rate limited");
+					return [1, 0];
+				},
+			}),
+		);
+		const remainingOld = store.allMemories().filter((memory) => store.getEmbedding(memory.id)?.length === 3);
+		assert.equal(remainingOld.length, 1);
+		assert.equal(store.needsRebuild("new/model"), true);
+		store.close();
+	});
+
+	it("claims a turn once even if extraction is requested twice", async () => {
+		const store = tempStore();
+		let calls = 0;
+		const complete = async () => {
+			calls++;
+			return '[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]';
+		};
+		const turns = [
+			{ id: "u1", role: "user" as const, text: "请记住我用 pnpm", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+			{ id: "a1", role: "assistant" as const, text: "好的", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+		];
+		const options = {
+			store,
+			config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+			turns,
+			complete,
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+			sessionId: "s1",
+			messageId: "a1",
+		};
+		const [first, second] = await Promise.all([extractFromConversation(options), extractFromConversation(options)]);
+		assert.equal(first.created.length + second.created.length, 1);
+		assert.equal(store.countMemories(), 1);
+		assert.ok(calls >= 1);
+		store.close();
+	});
+});

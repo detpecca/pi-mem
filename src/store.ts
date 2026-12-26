@@ -237,7 +237,41 @@ export class MemoryStore {
 				"INSERT INTO memory_embeddings (memory_id, embedding, model, dims) VALUES (?, ?, ?, ?) ON CONFLICT(memory_id) DO UPDATE SET embedding = excluded.embedding, model = excluded.model, dims = excluded.dims",
 			)
 			.run(memoryId, JSON.stringify(embedding), model, embedding.length);
-		this.setStoredEmbeddingModel(model);
+		this.refreshStoredEmbeddingModel();
+	}
+
+	refreshStoredEmbeddingModel(): void {
+		const rows = this.db.prepare("SELECT DISTINCT model FROM memory_embeddings").all() as unknown as Array<{ model: string }>;
+		if (rows.length === 1) this.setStoredEmbeddingModel(rows[0].model);
+		else if (rows.length === 0) this.db.prepare("DELETE FROM memory_meta WHERE key = ?").run("embedding_model");
+	}
+
+	embeddingModels(): string[] {
+		return (this.db.prepare("SELECT DISTINCT model FROM memory_embeddings").all() as unknown as Array<{ model: string }>).map((row) => row.model);
+	}
+
+	needsRebuild(model: string): boolean {
+		if (this.countMemories() === 0) return false;
+		const stale = this.db
+			.prepare("SELECT 1 AS ok FROM memory_embeddings WHERE model != ? LIMIT 1")
+			.get(model) as { ok: number } | undefined;
+		if (stale) return true;
+		const missing = this.db
+			.prepare(
+				"SELECT 1 AS ok FROM memories m LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ? WHERE e.memory_id IS NULL LIMIT 1",
+			)
+			.get(model) as { ok: number } | undefined;
+		return Boolean(missing) && this.hasSearchableMemories();
+	}
+
+	hasCompatibleEmbeddings(model: string, dims?: number): boolean {
+		const row =
+			dims === undefined
+				? (this.db.prepare("SELECT 1 AS ok FROM memory_embeddings WHERE model = ? LIMIT 1").get(model) as { ok: number } | undefined)
+				: (this.db.prepare("SELECT 1 AS ok FROM memory_embeddings WHERE model = ? AND dims = ? LIMIT 1").get(model, dims) as
+						| { ok: number }
+						| undefined);
+		return Boolean(row);
 	}
 
 	getEmbedding(memoryId: string): number[] | null {
@@ -253,16 +287,19 @@ export class MemoryStore {
 		}
 	}
 
-	allEmbeddings(): Array<{ id: string; embedding: number[] }> {
-		const rows = this.db.prepare("SELECT memory_id, embedding FROM memory_embeddings").all() as Array<{
-			memory_id: string;
-			embedding: string;
-		}>;
-		const out: Array<{ id: string; embedding: number[] }> = [];
+	allEmbeddings(model?: string): Array<{ id: string; embedding: number[]; model: string; dims: number }> {
+		const rows = (
+			model
+				? this.db.prepare("SELECT memory_id, embedding, model, dims FROM memory_embeddings WHERE model = ?").all(model)
+				: this.db.prepare("SELECT memory_id, embedding, model, dims FROM memory_embeddings").all()
+		) as Array<{ memory_id: string; embedding: string; model: string; dims: number }>;
+		const out: Array<{ id: string; embedding: number[]; model: string; dims: number }> = [];
 		for (const row of rows) {
 			try {
 				const parsed = JSON.parse(row.embedding) as unknown;
-				if (Array.isArray(parsed)) out.push({ id: row.memory_id, embedding: parsed as number[] });
+				if (Array.isArray(parsed)) {
+					out.push({ id: row.memory_id, embedding: parsed as number[], model: row.model, dims: row.dims });
+				}
 			} catch {
 				/* skip broken rows */
 			}
@@ -276,23 +313,59 @@ export class MemoryStore {
 	}
 
 	memoriesWithoutEmbeddings(): Memory[] {
-		const rows = this.db
-			.prepare(
-				"SELECT m.* FROM memories m LEFT JOIN memory_embeddings e ON e.memory_id = m.id WHERE e.memory_id IS NULL",
-			)
-			.all() as unknown as MemoryRow[];
+		return this.memoriesNeedingEmbeddings();
+	}
+
+	memoriesNeedingEmbeddings(model?: string): Memory[] {
+		const rows = (
+			model
+				? this.db
+						.prepare(
+							"SELECT m.* FROM memories m LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ? WHERE e.memory_id IS NULL",
+						)
+						.all(model)
+				: this.db
+						.prepare("SELECT m.* FROM memories m LEFT JOIN memory_embeddings e ON e.memory_id = m.id WHERE e.memory_id IS NULL")
+						.all()
+		) as unknown as MemoryRow[];
 		return rows.map(toMemory);
 	}
 
 	searchByVector(
 		query: number[],
-		options: { limit: number; threshold: number; projectPath?: string; touch?: boolean },
+		options: { limit: number; threshold: number; projectPath?: string; touch?: boolean; embeddingModel?: string },
 	): MemoryWithScore[] {
+		const rows = (
+			options.embeddingModel
+				? this.db
+						.prepare(
+							`SELECT m.*, e.embedding AS embedding_json
+							 FROM memories m
+							 JOIN memory_embeddings e ON e.memory_id = m.id
+							 WHERE e.model = ? AND e.dims = ?`,
+						)
+						.all(options.embeddingModel, query.length)
+				: this.db
+						.prepare(
+							`SELECT m.*, e.embedding AS embedding_json
+							 FROM memories m
+							 JOIN memory_embeddings e ON e.memory_id = m.id
+							 WHERE e.dims = ?`,
+						)
+						.all(query.length)
+		) as unknown as Array<MemoryRow & { embedding_json: string }>;
 		const scored: MemoryWithScore[] = [];
-		for (const row of this.allEmbeddings()) {
-			const memory = this.getMemory(row.id);
-			if (!memory) continue;
-			const score = cosineSimilarity(query, row.embedding);
+		for (const row of rows) {
+			let embedding: number[] | null = null;
+			try {
+				const parsed = JSON.parse(row.embedding_json) as unknown;
+				if (Array.isArray(parsed)) embedding = parsed as number[];
+			} catch {
+				embedding = null;
+			}
+			if (!embedding || embedding.length !== query.length) continue;
+			const memory = toMemory(row);
+			const score = cosineSimilarity(query, embedding);
 			if (score < options.threshold) continue;
 			scored.push({
 				...memory,
@@ -358,8 +431,9 @@ export class MemoryStore {
 	findExactDuplicateGroups(): Array<{ survivor: Memory; duplicates: Memory[] }> {
 		const groups = new Map<string, Memory[]>();
 		for (const memory of this.allMemories()) {
-			const key = normalizeMemoryContent(memory.content);
-			if (!key) continue;
+			const content = normalizeMemoryContent(memory.content);
+			if (!content) continue;
+			const key = `${memory.metadata.projectPath ?? ""}\n${content}`;
 			const list = groups.get(key) ?? [];
 			list.push(memory);
 			groups.set(key, list);
@@ -550,15 +624,30 @@ export class MemoryStore {
 	}
 
 	successfulSleepToday(today: string): boolean {
-		return this.recentSleepRuns(20).some(
-			(run) => run.status === "completed" && run.startedAt.slice(0, 10) <= today && localDay(run.startedAt) === today,
-		);
+		return this.recentSleepRuns(20).some((run) => run.status === "completed" && localDay(run.startedAt) === today);
+	}
+
+	findByIdPrefix(prefix: string): Memory[] {
+		const trimmed = prefix.trim();
+		if (!trimmed) return [];
+		const exact = this.getMemory(trimmed);
+		if (exact) return [exact];
+		return this.allMemories().filter((memory) => memory.id === trimmed || memory.id.startsWith(trimmed));
+	}
+
+	claimExtraction(sessionId: string, messageId: string): boolean {
+		const result = this.db
+			.prepare("INSERT OR IGNORE INTO extracted_turns (session_id, message_id, extracted_at) VALUES (?, ?, ?)")
+			.run(sessionId, messageId, new Date().toISOString());
+		return Number(result.changes) > 0;
+	}
+
+	releaseExtraction(sessionId: string, messageId: string): void {
+		this.db.prepare("DELETE FROM extracted_turns WHERE session_id = ? AND message_id = ?").run(sessionId, messageId);
 	}
 
 	markExtracted(sessionId: string, messageId: string): void {
-		this.db
-			.prepare("INSERT OR REPLACE INTO extracted_turns (session_id, message_id, extracted_at) VALUES (?, ?, ?)")
-			.run(sessionId, messageId, new Date().toISOString());
+		this.claimExtraction(sessionId, messageId);
 	}
 
 	wasExtracted(sessionId: string, messageId: string): boolean {
@@ -571,6 +660,11 @@ export class MemoryStore {
 	clearEmbeddings(): void {
 		this.db.exec("DELETE FROM memory_embeddings");
 		this.db.prepare("DELETE FROM memory_meta WHERE key = ?").run("embedding_model");
+	}
+
+	dropEmbeddingsExcept(model: string): void {
+		this.db.prepare("DELETE FROM memory_embeddings WHERE model != ?").run(model);
+		this.refreshStoredEmbeddingModel();
 	}
 }
 

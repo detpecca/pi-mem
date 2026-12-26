@@ -17,16 +17,40 @@ function defaultBaseUrl(provider: string): string {
 	return "https://api.openai.com/v1";
 }
 
+export const EMBED_TIMEOUT_MS = 10_000;
+
+function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): { signal: AbortSignal; dispose: () => void } {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	const onAbort = () => controller.abort();
+	if (signal) {
+		if (signal.aborted) controller.abort();
+		else signal.addEventListener("abort", onAbort, { once: true });
+	}
+	return {
+		signal: controller.signal,
+		dispose: () => {
+			clearTimeout(timer);
+			signal?.removeEventListener("abort", onAbort);
+		},
+	};
+}
+
 export async function embedText(
 	text: string,
 	embedding: EmbeddingConfig,
 	auth: EmbeddingAuth,
 	signal?: AbortSignal,
 ): Promise<number[]> {
-	if (embedding.provider === "google" || embedding.provider === "google-generative-ai") {
-		return embedGoogle(text, embedding, auth, signal);
+	const timed = withTimeout(signal, EMBED_TIMEOUT_MS);
+	try {
+		if (embedding.provider === "google" || embedding.provider === "google-generative-ai") {
+			return await embedGoogle(text, embedding, auth, timed.signal);
+		}
+		return await embedOpenAI(text, embedding, auth, timed.signal);
+	} finally {
+		timed.dispose();
 	}
-	return embedOpenAI(text, embedding, auth, signal);
 }
 
 async function embedOpenAI(

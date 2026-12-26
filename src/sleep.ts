@@ -85,7 +85,11 @@ export class MemorySleep {
 			run.error = error instanceof Error ? error.message : String(error);
 		} finally {
 			run.endedAt = new Date().toISOString();
-			this.store.updateSleepRun(run);
+			try {
+				this.store.updateSleepRun(run);
+			} catch {
+				/* store may already be closed during shutdown */
+			}
 			this.running = false;
 		}
 		return run;
@@ -117,14 +121,18 @@ export class MemorySleep {
 		runId: string,
 		config: SleepConfig,
 	): Promise<{ examined: number; archivedSimilarity: number; archivedLlm: number }> {
-		const embeddings = this.store.allEmbeddings();
+		const embeddings = this.store.allEmbeddings().filter((row) => row.embedding.length >= 2);
 		if (embeddings.length < 2) return { examined: embeddings.length, archivedSimilarity: 0, archivedLlm: 0 };
 		const memories = new Map(this.store.allMemories().map((memory) => [memory.id, memory]));
 		const pairs: Array<{ a: string; b: string; sim: number }> = [];
+		let compared = 0;
 		for (let i = 0; i < embeddings.length; i++) {
 			for (let j = i + 1; j < embeddings.length; j++) {
+				if (embeddings[i].model !== embeddings[j].model || embeddings[i].dims !== embeddings[j].dims) continue;
 				const sim = cosineSimilarity(embeddings[i].embedding, embeddings[j].embedding);
 				if (sim >= config.llmMergeLow) pairs.push({ a: embeddings[i].id, b: embeddings[j].id, sim });
+				compared++;
+				if (compared % 64 === 0) await new Promise((resolve) => setImmediate(resolve));
 			}
 		}
 		const { groups } = splitCluster(pairs, MAX_CLUSTER_SIZE);
@@ -212,7 +220,6 @@ export async function rebuildEmbeddings(options: {
 	onProgress?: (current: number, total: number) => void;
 }): Promise<{ total: number; rebuilt: number }> {
 	const memories = options.store.allMemories();
-	options.store.clearEmbeddings();
 	let rebuilt = 0;
 	for (let i = 0; i < memories.length; i++) {
 		const vector = await options.embed(memories[i].content);
@@ -220,12 +227,13 @@ export async function rebuildEmbeddings(options: {
 		rebuilt++;
 		options.onProgress?.(i + 1, memories.length);
 	}
+	options.store.dropEmbeddingsExcept(options.embeddingModel);
 	if (memories.length === 0) options.store.setStoredEmbeddingModel(options.embeddingModel);
 	return { total: memories.length, rebuilt };
 }
 
 export async function fillMissingEmbeddings(store: MemoryStore, embed: Embedder, embeddingModel: string): Promise<number> {
-	const missing = store.memoriesWithoutEmbeddings();
+	const missing = store.memoriesNeedingEmbeddings(embeddingModel);
 	let filled = 0;
 	for (const memory of missing) {
 		try {
@@ -236,5 +244,6 @@ export async function fillMissingEmbeddings(store: MemoryStore, embed: Embedder,
 			break;
 		}
 	}
+	if (!store.needsRebuild(embeddingModel)) store.dropEmbeddingsExcept(embeddingModel);
 	return filled;
 }
