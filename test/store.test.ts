@@ -87,6 +87,32 @@ describe("MemoryStore", () => {
 	});
 });
 
+describe("MemorySleep projects", () => {
+	it("does not merge near-duplicate memories from different projects", async () => {
+		const store = tempStore();
+		store.addMemory("Use pnpm for installs", {
+			metadata: { durability: "permanent", projectPath: "/repo/a" },
+			embedding: [1, 0, 0],
+			embeddingModel: "test/model",
+		});
+		store.addMemory("Use pnpm for installs please", {
+			metadata: { durability: "permanent", projectPath: "/repo/b" },
+			embedding: [0.99, 0.01, 0],
+			embeddingModel: "test/model",
+		});
+		const sleep = new MemorySleep(
+			store,
+			() => DEFAULT_CONFIG,
+			() => null,
+			() => null,
+		);
+		const run = await sleep.run("manual");
+		assert.equal(run.status, "completed");
+		assert.equal(store.countMemories(), 2);
+		store.close();
+	});
+});
+
 describe("MemorySleep", () => {
 	it("archives exact duplicates and expired temporary memories", async () => {
 		const store = tempStore();

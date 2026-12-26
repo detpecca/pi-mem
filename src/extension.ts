@@ -127,11 +127,17 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 					: `Remembered: ${result.memory?.content ?? params.content}`;
 				return { content: [{ type: "text", text }], details: { skipped: result.skipped, id: result.memory?.id } };
 			}
+			if (!service.config.toolModel) {
+				return {
+					content: [{ type: "text", text: "Set a memory tool model before forgetting by description." }],
+					details: { deleted: [] },
+				};
+			}
 			const deleted = await service.forget(params.content, ctx.cwd);
 			const text =
 				deleted.length === 0
 					? "No matching memories were deleted."
-					: `Deleted ${deleted.length} memor${deleted.length === 1 ? "y" : "ies"}:\n${deleted.map((memory) => `- ${memory.content}`).join("\n")}`;
+					: `Archived ${deleted.length} memor${deleted.length === 1 ? "y" : "ies"}:\n${deleted.map((memory) => `- ${memory.content}`).join("\n")}`;
 			return { content: [{ type: "text", text }], details: { deleted: deleted.map((memory) => memory.id) } };
 		},
 	});
@@ -216,14 +222,25 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						notify(ctx, "Usage: /memory forget <id or query>", "warning");
 						return;
 					}
+					if (!service.active()) {
+						notify(ctx, "Memory is disabled or paused.", "warning");
+						return;
+					}
 					const matches = service.store?.findByIdPrefix(tail) ?? [];
 					if (matches.length === 1) {
-						service.archiveById(matches[0].id);
+						if (!service.archiveById(matches[0].id)) {
+							notify(ctx, "Memory is disabled or paused.", "warning");
+							return;
+						}
 						notify(ctx, `Archived memory ${matches[0].id}. Restore it with /memory restore.`);
 						return;
 					}
 					if (matches.length > 1) {
 						notify(ctx, `Ambiguous memory id prefix ${tail}. Use a longer id.`, "warning");
+						return;
+					}
+					if (!service.config.toolModel) {
+						notify(ctx, "Set a tool model with /memory model provider/modelId before forgetting by description.", "warning");
 						return;
 					}
 					const deleted = await service.forget(tail, ctx.cwd);
@@ -302,7 +319,8 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						return;
 					}
 					service.store?.restoreArchive(match.id);
-					notify(ctx, "Memory restored from archive. Run /memory rebuild if it has no embedding.");
+					void service.fillMissing();
+					notify(ctx, "Memory restored from archive. Missing embeddings will be filled in the background.");
 					return;
 				}
 				notify(ctx, statusText(service));

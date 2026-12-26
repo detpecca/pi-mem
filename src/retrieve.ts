@@ -35,18 +35,26 @@ export async function retrieveMemories(options: {
 	}
 	if (store.countMemories() === 0) return { context: "", used: [], mode: "none" };
 
-	const canVector = Boolean(options.embed) && store.hasCompatibleEmbeddings(options.embeddingModel) && !store.needsRebuild(options.embeddingModel);
+	const canVector =
+		Boolean(options.embed) && store.hasCompatibleEmbeddings(options.embeddingModel) && !store.hasStaleEmbeddings(options.embeddingModel);
 
 	if (canVector && options.embed) {
 		try {
 			const searchQuery = config.queryRewriting ? await rewriteQuery(query, options.complete, true) : query;
 			const vector = await options.embed(searchQuery);
-			const used = store.searchByVector(vector, {
+			const vectorHits = store.searchByVector(vector, {
 				limit: config.maxRetrievedMemories,
 				threshold: config.similarityThreshold,
 				projectPath,
 				embeddingModel: options.embeddingModel,
 			});
+			const used = mergeHits(
+				vectorHits,
+				store.hasMissingEmbeddings(options.embeddingModel)
+					? store.searchByWords(query, { limit: config.maxRetrievedMemories, projectPath, touch: false })
+					: [],
+				config.maxRetrievedMemories,
+			);
 			if (used.length > 0) {
 				return { context: formatMemoriesForContext(used, projectPath), used, mode: "vector" };
 			}
@@ -63,6 +71,17 @@ export async function retrieveMemories(options: {
 	return { context: formatMemoriesForContext(used, projectPath), used, mode: "words" };
 }
 
+function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: number): MemoryWithScore[] {
+	const seen = new Set(primary.map((memory) => memory.id));
+	const merged = [...primary];
+	for (const memory of extra) {
+		if (seen.has(memory.id)) continue;
+		merged.push(memory);
+		seen.add(memory.id);
+	}
+	return merged.slice(0, limit);
+}
+
 export async function searchMemories(options: {
 	store: MemoryStore;
 	config: MemoryConfig;
@@ -73,7 +92,7 @@ export async function searchMemories(options: {
 	limit?: number;
 }): Promise<MemoryWithScore[]> {
 	const limit = options.limit ?? options.config.maxRetrievedMemories;
-	if (options.embed && options.store.hasCompatibleEmbeddings(options.embeddingModel) && !options.store.needsRebuild(options.embeddingModel)) {
+	if (options.embed && options.store.hasCompatibleEmbeddings(options.embeddingModel) && !options.store.hasStaleEmbeddings(options.embeddingModel)) {
 		try {
 			const vector = await options.embed(options.query);
 			const hits = options.store.searchByVector(vector, {
@@ -82,7 +101,14 @@ export async function searchMemories(options: {
 				projectPath: options.projectPath,
 				embeddingModel: options.embeddingModel,
 			});
-			if (hits.length > 0) return hits;
+			if (hits.length > 0) {
+				if (!options.store.hasMissingEmbeddings(options.embeddingModel)) return hits;
+				return mergeHits(
+					hits,
+					options.store.searchByWords(options.query, { limit, projectPath: options.projectPath, touch: false }),
+					limit,
+				);
+			}
 		} catch {
 			/* fall through */
 		}

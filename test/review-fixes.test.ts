@@ -39,6 +39,30 @@ describe("review fixes", () => {
 		store.close();
 	});
 
+	it("keeps vector retrieval when only some memories lack embeddings", async () => {
+		const store = tempStore();
+		store.addMemory("User prefers tabs for indentation", {
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("这个仓库使用 pnpm 作为包管理器", {
+			metadata: { durability: "permanent" },
+		});
+		assert.equal(store.hasStaleEmbeddings("openai/text-embedding-3-small"), false);
+		assert.equal(store.hasMissingEmbeddings("openai/text-embedding-3-small"), true);
+		const result = await retrieveMemories({
+			store,
+			config: { ...DEFAULT_CONFIG, queryRewriting: false },
+			query: "indentation style",
+			complete: null,
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		assert.equal(result.mode, "vector");
+		assert.match(result.context, /tabs/);
+		store.close();
+	});
+
 	it("archives extracted deletions instead of hard-deleting them", async () => {
 		const store = tempStore();
 		const memory = store.addMemory("用户喜欢喝咖啡", { metadata: { durability: "permanent" } });

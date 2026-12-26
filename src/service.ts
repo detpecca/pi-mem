@@ -72,7 +72,10 @@ export class MemoryService {
 
 	private track(job: Promise<unknown>): void {
 		this.pending.add(job);
-		void job.finally(() => this.pending.delete(job));
+		void job.then(
+			() => this.pending.delete(job),
+			() => this.pending.delete(job),
+		);
 	}
 
 	private ensureOpen(): MemoryStore {
@@ -169,7 +172,9 @@ export class MemoryService {
 			},
 		});
 		this.track(job);
-		return job;
+		const result = await job;
+		if (result.memory && !store.getEmbedding(result.memory.id)) this.track(this.fillVectors());
+		return result;
 	}
 
 	async forget(query: string, cwd?: string) {
@@ -241,6 +246,12 @@ export class MemoryService {
 	needsRebuild(): boolean {
 		if (!this.store) return false;
 		return this.store.needsRebuild(embeddingKey(this.config.embedding));
+	}
+
+	fillMissing(): Promise<void> {
+		const job = this.fillVectors();
+		this.track(job);
+		return job;
 	}
 
 	private async maybeScheduledSleep(): Promise<void> {

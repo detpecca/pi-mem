@@ -129,6 +129,9 @@ export class MemorySleep {
 		for (let i = 0; i < embeddings.length; i++) {
 			for (let j = i + 1; j < embeddings.length; j++) {
 				if (embeddings[i].model !== embeddings[j].model || embeddings[i].dims !== embeddings[j].dims) continue;
+				const left = memories.get(embeddings[i].id);
+				const right = memories.get(embeddings[j].id);
+				if ((left?.metadata.projectPath ?? "") !== (right?.metadata.projectPath ?? "")) continue;
 				const sim = cosineSimilarity(embeddings[i].embedding, embeddings[j].embedding);
 				if (sim >= config.llmMergeLow) pairs.push({ a: embeddings[i].id, b: embeddings[j].id, sim });
 				compared++;
