@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { MemoryStore } from "../src/store.ts";
+import { MemorySleep } from "../src/sleep.ts";
+import { DEFAULT_CONFIG } from "../src/config.ts";
+
+function tempStore(): MemoryStore {
+	const dir = mkdtempSync(join(tmpdir(), "pi-mem-"));
+	return new MemoryStore(join(dir, "memory.db"));
+}
+
+describe("MemoryStore", () => {
+	it("stores, searches, archives and restores memories", () => {
+		const store = tempStore();
+		const first = store.addMemory("User prefers pnpm", {
+			metadata: { source: "manual", durability: "permanent", projectPath: "/repo/a" },
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("User lives in Shanghai", {
+			metadata: { source: "chat", durability: "permanent", projectPath: "/repo/b" },
+			embedding: [0, 1, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		const hits = store.searchByVector([0.9, 0.1, 0], { limit: 5, threshold: 0.1, projectPath: "/repo/a" });
+		assert.equal(hits[0]?.id, first.id);
+		const words = store.searchByWords("pnpm", { limit: 5, projectPath: "/repo/a" });
+		assert.equal(words[0]?.id, first.id);
+		store.archiveMemories([first.id], "manual", "test");
+		assert.equal(store.getMemory(first.id), null);
+		const archived = store.listArchive(10)[0];
+		assert.ok(archived);
+		const restored = store.restoreArchive(archived.id);
+		assert.equal(restored?.content, "User prefers pnpm");
+		store.close();
+	});
+
+	it("finds exact duplicates and expired temporary memories", () => {
+		const store = tempStore();
+		store.addMemory("User likes Go", { metadata: { durability: "permanent" } });
+		store.addMemory("User likes Go", { metadata: { durability: "permanent" } });
+		store.addMemory("Interview tomorrow", {
+			metadata: { durability: "temporary", expiresAt: "2020-01-01T00:00:00.000Z" },
+		});
+		assert.equal(store.findExactDuplicateGroups().length, 1);
+		assert.equal(store.findExpiredTemporary(30).length, 1);
+		store.close();
+	});
+});
+
+describe("MemorySleep", () => {
+	it("archives exact duplicates and expired temporary memories", async () => {
+		const store = tempStore();
+		store.addMemory("User likes Go", { metadata: { durability: "permanent", importance: 0.9 } });
+		store.addMemory("User likes Go", { metadata: { durability: "permanent", importance: 0.1 } });
+		store.addMemory("Old temporary note", {
+			metadata: { durability: "temporary", expiresAt: "2020-01-01T00:00:00.000Z" },
+		});
+		const sleep = new MemorySleep(
+			store,
+			() => DEFAULT_CONFIG,
+			() => null,
+			() => null,
+		);
+		const run = await sleep.run("manual");
+		assert.equal(run.status, "completed");
+		assert.equal(run.archivedExact, 1);
+		assert.equal(run.archivedExpired, 1);
+		assert.equal(store.countMemories(), 1);
+		store.close();
+	});
+});
