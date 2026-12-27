@@ -41,17 +41,27 @@ async function findCandidates(
 	options?: { vector?: number[] | null; embeddingModel?: string; projectPath?: string },
 ): Promise<Array<Memory & { score: number }>> {
 	const vector = options?.vector === undefined ? await embedOrNull(embed, text) : options.vector;
-	const hits =
+	const projectPath = options?.projectPath;
+	const wide = Math.max(limit * 6, 30);
+	const vectorHits =
 		vector && store.hasCompatibleEmbeddings(options?.embeddingModel ?? "", vector.length)
 			? store.searchByVector(vector, {
-					limit: Math.max(limit * 3, limit),
+					limit: wide,
 					threshold,
 					touch: false,
 					embeddingModel: options?.embeddingModel,
-					projectPath: options?.projectPath,
 				})
-			: store.searchByWords(text, { limit: Math.max(limit * 3, limit), touch: false, projectPath: options?.projectPath });
-	return hits.filter((memory) => sameProject(memory, options?.projectPath)).slice(0, limit);
+			: [];
+	const wordHits = store.searchByWords(text, { limit: wide, touch: false });
+	const merged: Array<Memory & { score: number }> = [];
+	const seen = new Set<string>();
+	for (const hit of [...vectorHits, ...wordHits]) {
+		if (seen.has(hit.id) || !sameProject(hit, projectPath)) continue;
+		seen.add(hit.id);
+		merged.push(hit);
+		if (merged.length >= limit) break;
+	}
+	return merged;
 }
 
 function archiveDeleted(store: MemoryStore, memories: Memory[], archivedBy: string): Memory[] {
@@ -81,6 +91,11 @@ export async function addMemoryWithDedup(options: {
 		embeddingModel: options.embeddingModel,
 		projectPath,
 	});
+	const normalized = trimmed.normalize("NFC").replace(/\s+/g, " ").trim();
+	const exactText = candidates.find((memory) => memory.content.normalize("NFC").replace(/\s+/g, " ").trim() === normalized);
+	if (exactText) {
+		return { memory: null, skipped: true, reason: `exact duplicate of ${exactText.id}` };
+	}
 	if (candidates.length > 0) {
 		const exact = findSlidingWindowExactDuplicate(trimmed, options.metadata, candidates);
 		if (exact) {
@@ -113,12 +128,16 @@ Respond with ONLY a JSON object:
 
 Prefer keeping the store clean: when the new memory adds no genuinely new information, mark it a duplicate.`;
 			try {
-				const parsed = parseJsonObject(await options.complete("You judge whether a new memory is redundant.", prompt));
-				if (parsed?.isDuplicate === true) {
+				const reply = await options.complete("You judge whether a new memory is redundant.", prompt);
+				const parsed = parseJsonObject(reply);
+				if (!parsed) {
+					return { memory: null, skipped: true, reason: "dedup reply was not valid JSON" };
+				}
+				if (parsed.isDuplicate === true) {
 					return { memory: null, skipped: true, reason: typeof parsed.reason === "string" ? parsed.reason : "duplicate" };
 				}
 			} catch {
-				/* keep going and insert */
+				return { memory: null, skipped: true, reason: "dedup model failed" };
 			}
 		}
 	}
@@ -167,7 +186,9 @@ Example response: [1, 3, 5] or []
 Be precise - only select memories that truly match what the user wants to delete.`;
 	let selected: typeof candidates = [];
 	try {
-		const indices = parseIndexArray(await options.complete("You decide which stored memories to delete.", prompt));
+		const reply = await options.complete("You decide which stored memories to delete.", prompt);
+		if (!/\[[\d,\s]*\]/.test(reply)) return [];
+		const indices = parseIndexArray(reply);
 		selected = indices.map((index) => candidates[index - 1]).filter((memory): memory is (typeof candidates)[number] => Boolean(memory));
 	} catch {
 		return [];
@@ -226,12 +247,13 @@ async function extractClaimed(options: {
 		.filter((turn) => turn.role === "user")
 		.map((turn) => ({ messageId: turn.id, sentAt: turn.sentAt, timeZone: turn.timeZone }));
 
-	let operations = parseMemoryOperations(
+	const operations = parseMemoryOperations(
 		await complete(
 			MEMORY_SUMMARIZATION_PROMPT + memoryLanguageLine(language),
 			formatExtractionPrompt(lines),
 		),
 	);
+	if (!operations) throw new Error("Memory extraction reply was not valid JSON");
 
 	const created: ExtractResult["created"] = [];
 	const deleted: ExtractResult["deleted"] = [];
@@ -311,7 +333,10 @@ Temporary memories:
 ${memoryList}`;
 	try {
 		const ids = parseIdArray(await options.complete(TEMPORARY_MEMORY_CLEANUP_PROMPT, prompt));
+		if (!ids) return;
+		const allowed = new Set(temporary.map((memory) => memory.id));
 		for (const id of ids) {
+			if (!allowed.has(id)) continue;
 			const memory = options.store.getMemory(id);
 			if (!memory || memory.metadata.durability !== "temporary") continue;
 			if (options.store.archiveMemories([id], "manual", "extract") > 0) {

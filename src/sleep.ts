@@ -79,6 +79,7 @@ export class MemorySleep {
 			run.archivedSimilarity = similarity.archivedSimilarity;
 			run.archivedLlm = similarity.archivedLlm;
 			this.store.purgeArchive(config.archiveRetentionDays);
+			this.store.purgeHistory();
 			run.status = "completed";
 		} catch (error) {
 			run.status = "failed";
@@ -244,7 +245,7 @@ export async function fillMissingEmbeddings(store: MemoryStore, embed: Embedder,
 			store.putEmbedding(memory.id, vector, embeddingModel);
 			filled++;
 		} catch {
-			break;
+			continue;
 		}
 	}
 	if (!store.needsRebuild(embeddingModel)) store.dropEmbeddingsExcept(embeddingModel);

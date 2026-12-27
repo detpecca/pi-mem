@@ -105,6 +105,16 @@ export function normalizeConfig(raw: unknown): MemoryConfig {
 	};
 }
 
+export function configFileCorrupt(agentDir: string): boolean {
+	try {
+		const raw = readFileSync(configPath(agentDir), "utf8");
+		JSON.parse(raw);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ENOENT";
+	}
+}
+
 export function loadConfig(agentDir: string): MemoryConfig {
 	try {
 		return normalizeConfig(JSON.parse(readFileSync(configPath(agentDir), "utf8")));
@@ -114,6 +124,9 @@ export function loadConfig(agentDir: string): MemoryConfig {
 }
 
 export function saveConfig(agentDir: string, config: MemoryConfig): void {
+	if (configFileCorrupt(agentDir)) {
+		throw new Error(`Refusing to overwrite corrupt config at ${configPath(agentDir)}`);
+	}
 	const path = configPath(agentDir);
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");

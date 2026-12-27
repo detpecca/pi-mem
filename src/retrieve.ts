@@ -73,13 +73,14 @@ export async function retrieveMemories(options: {
 
 function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: number): MemoryWithScore[] {
 	const seen = new Set(primary.map((memory) => memory.id));
-	const merged = [...primary];
-	for (const memory of extra) {
-		if (seen.has(memory.id)) continue;
+	const reserved = extra.filter((memory) => !seen.has(memory.id));
+	const room = Math.max(0, limit - reserved.length);
+	const merged = [...primary.slice(0, room)];
+	for (const memory of reserved) {
+		if (merged.length >= limit) break;
 		merged.push(memory);
-		seen.add(memory.id);
 	}
-	return merged.slice(0, limit);
+	return merged;
 }
 
 export async function searchMemories(options: {

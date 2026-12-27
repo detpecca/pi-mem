@@ -42,7 +42,7 @@ export function memoryTemporalContext(memory: { createdAt: string; metadata: unk
 export function requiresTemporalMediation(memories: Array<{ metadata: unknown }>): boolean {
 	return memories.some((memory) => {
 		const metadata = memory.metadata && typeof memory.metadata === "object" ? (memory.metadata as Record<string, unknown>) : {};
-		return metadata.durability === "temporary" || validatedMemoryAnchors(metadata.originAnchors).length > 0;
+		return metadata.durability === "temporary";
 	});
 }
 

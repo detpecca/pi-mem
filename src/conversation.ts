@@ -24,7 +24,7 @@ export function turnsFromEntries(
 		if (entry.type !== "message" || !entry.message) continue;
 		const role = entry.message.role;
 		if (role !== "user" && role !== "assistant") continue;
-		const text = textFromContent(entry.message.content);
+		const text = textFromContent(entry.message.content) || (role === "assistant" ? "(tool call)" : "");
 		if (!text) continue;
 		const sentAt =
 			typeof entry.message.timestamp === "number"

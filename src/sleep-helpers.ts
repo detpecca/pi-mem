@@ -160,7 +160,7 @@ export function splitCluster(
 		const rb = find(pair.b);
 		if (ra !== rb) {
 			const total = size.get(ra)! + size.get(rb)!;
-			if (total > limit) break;
+			if (total > limit) continue;
 			parent.set(ra, rb);
 			size.set(rb, total);
 		}

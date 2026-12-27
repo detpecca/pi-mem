@@ -5,7 +5,7 @@ import { formatExtractionPrompt, findSlidingWindowExactDuplicate, parseMemoryOpe
 import { memoryLanguage } from "../src/language.ts";
 import { projectRankScore } from "../src/project.ts";
 import { formatMemoriesForContext } from "../src/prompts.ts";
-import { dailyTimePassed, normalizeMemoryContent, parseMergeResponse, shouldBackOff } from "../src/sleep-helpers.ts";
+import { dailyTimePassed, normalizeMemoryContent, parseMergeResponse, shouldBackOff, splitCluster } from "../src/sleep-helpers.ts";
 import { rankByWords } from "../src/words.ts";
 
 describe("config", () => {
@@ -53,7 +53,13 @@ describe("extraction helpers", () => {
 	});
 
 	it("does not store a natural-language reply as a memory", () => {
-		assert.deepEqual(parseMemoryOperations("Nothing in this conversation is worth remembering."), []);
+		assert.equal(parseMemoryOperations("Nothing in this conversation is worth remembering."), null);
+	});
+
+	it("parses the last valid JSON array in a noisy reply", () => {
+		assert.deepEqual(parseMemoryOperations('Notes [draft]: [{"operation":"add","content":"User likes Go","durability":"permanent"}]'), [
+			{ operation: "add", content: "User likes Go", durability: "permanent" },
+		]);
 	});
 
 	it("treats overlapping exact text as a sliding-window duplicate", () => {
@@ -116,5 +122,14 @@ describe("sleep helpers", () => {
 	it("knows whether the daily sleep time has passed", () => {
 		assert.equal(dailyTimePassed(new Date("2026-12-26T03:00:00"), "03:00"), true);
 		assert.equal(dailyTimePassed(new Date("2026-12-26T02:59:00"), "03:00"), false);
+	});
+
+	it("keeps clustering later pairs after a cluster hits the size limit", () => {
+		const pairs = [
+			...Array.from({ length: 51 }, (_, i) => ({ a: `a${i}`, b: `a${(i + 1) % 51}`, sim: 0.99 })),
+			{ a: "rust-1", b: "rust-2", sim: 0.98 },
+		];
+		const { groups } = splitCluster(pairs, 50);
+		assert.ok(groups.some((group) => group.includes("rust-1") && group.includes("rust-2")));
 	});
 });

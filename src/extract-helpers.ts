@@ -40,34 +40,46 @@ export function findSlidingWindowExactDuplicate<T extends { content: string; met
 	return null;
 }
 
-export function parseMemoryOperations(text: string): ParsedMemoryOp[] {
-	const arrayMatch = text.match(/\[[\s\S]*\]/);
-	if (!arrayMatch) return [];
-	try {
-		const parsed = JSON.parse(arrayMatch[0]) as unknown;
-		if (!Array.isArray(parsed)) return [];
-		return parsed
-			.filter((item) => {
-				if (typeof item === "string") return item !== "NO_MEMORY";
-				if (item && typeof item === "object") return (item as { content?: unknown }).content !== "NO_MEMORY";
-				return false;
-			})
-			.map((item): ParsedMemoryOp | null => {
-				if (typeof item === "string") {
-					return { content: item, durability: "permanent", operation: "add" };
-				}
-				if (item && typeof item === "object" && typeof (item as { content?: unknown }).content === "string") {
-					const row = item as { content: string; operation?: unknown; durability?: unknown };
-					const operation = row.operation === "delete" ? "delete" : "add";
-					const durability: MemoryDurability = row.durability === "temporary" ? "temporary" : "permanent";
-					return { content: row.content, durability, operation };
-				}
-				return null;
-			})
-			.filter((item): item is ParsedMemoryOp => item !== null);
-	} catch {
-		return [];
+function findJsonArray(text: string): unknown[] | null {
+	let idx = text.lastIndexOf("[");
+	while (idx >= 0) {
+		const slice = text.slice(idx);
+		const end = slice.lastIndexOf("]");
+		if (end > 0) {
+			try {
+				const parsed = JSON.parse(slice.slice(0, end + 1)) as unknown;
+				if (Array.isArray(parsed)) return parsed;
+			} catch {
+				/* try an earlier array */
+			}
+		}
+		idx = text.lastIndexOf("[", idx - 1);
 	}
+	return null;
+}
+
+export function parseMemoryOperations(text: string): ParsedMemoryOp[] | null {
+	const parsed = findJsonArray(text);
+	if (!parsed) return null;
+	return parsed
+		.filter((item) => {
+			if (typeof item === "string") return item !== "NO_MEMORY";
+			if (item && typeof item === "object") return (item as { content?: unknown }).content !== "NO_MEMORY";
+			return false;
+		})
+		.map((item): ParsedMemoryOp | null => {
+			if (typeof item === "string") {
+				return { content: item, durability: "permanent", operation: "add" };
+			}
+			if (item && typeof item === "object" && typeof (item as { content?: unknown }).content === "string") {
+				const row = item as { content: string; operation?: unknown; durability?: unknown };
+				const operation = row.operation === "delete" ? "delete" : "add";
+				const durability: MemoryDurability = row.durability === "temporary" ? "temporary" : "permanent";
+				return { content: row.content, durability, operation };
+			}
+			return null;
+		})
+		.filter((item): item is ParsedMemoryOp => item !== null);
 }
 
 export function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -92,13 +104,8 @@ export function parseIndexArray(text: string): number[] {
 	}
 }
 
-export function parseIdArray(text: string): string[] {
-	const match = text.match(/\[[\s\S]*\]/);
-	if (!match) return [];
-	try {
-		const parsed = JSON.parse(match[0]) as unknown;
-		return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
-	} catch {
-		return [];
-	}
+export function parseIdArray(text: string): string[] | null {
+	const parsed = findJsonArray(text);
+	if (!parsed) return null;
+	return parsed.filter((id): id is string => typeof id === "string");
 }

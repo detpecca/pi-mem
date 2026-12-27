@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DEFAULT_CONFIG } from "../src/config.ts";
-import { deleteMemoriesByQuery, extractFromConversation } from "../src/extract.ts";
-import { retrieveMemories } from "../src/retrieve.ts";
+import { addMemoryWithDedup, deleteMemoriesByQuery, extractFromConversation } from "../src/extract.ts";
+import { assistantText } from "../src/llm.ts";
+import { retrieveMemories, searchMemories } from "../src/retrieve.ts";
 import { rebuildEmbeddings } from "../src/sleep.ts";
 import { MemoryStore } from "../src/store.ts";
 
@@ -155,6 +156,99 @@ describe("review fixes", () => {
 		assert.equal(first.created.length + second.created.length, 1);
 		assert.equal(store.countMemories(), 1);
 		assert.ok(calls >= 1);
+		store.close();
+	});
+
+	it("releases an extraction claim when the tool model aborts or returns invalid JSON", async () => {
+		assert.throws(() => assistantText({ content: [], stopReason: "aborted" }));
+		const store = tempStore();
+		const turns = [
+			{ id: "u1", role: "user" as const, text: "请记住我用 pnpm", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+			{ id: "a1", role: "assistant" as const, text: "好的", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+		];
+		await assert.rejects(() =>
+			extractFromConversation({
+				store,
+				config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+				turns,
+				complete: async () => "not json {{{",
+				embed: null,
+				embeddingModel: "openai/text-embedding-3-small",
+				sessionId: "s1",
+				messageId: "a1",
+			}),
+		);
+		assert.equal(store.wasExtracted("s1", "a1"), false);
+		const retry = await extractFromConversation({
+			store,
+			config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+			turns,
+			complete: async (_system, user) =>
+				user.includes("Extract memories")
+					? '[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'
+					: '{"isDuplicate": false}',
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+			sessionId: "s1",
+			messageId: "a1",
+		});
+		assert.equal(retry.created.length, 1);
+		store.close();
+	});
+
+	it("finds memories that lack embeddings during delete candidate search", async () => {
+		const store = tempStore();
+		store.addMemory("用户喜欢喝咖啡");
+		const deleted = await deleteMemoriesByQuery({
+			store,
+			query: "咖啡",
+			complete: async () => "[1]",
+			embed: null,
+		});
+		assert.equal(deleted.length, 1);
+		store.close();
+	});
+
+	it("keeps a keyword-only memory even when vector hits fill the limit", async () => {
+		const store = tempStore();
+		for (let i = 0; i < 5; i++) {
+			store.addMemory(`vector filler ${i}`, {
+				embedding: [1, 0, 0],
+				embeddingModel: "openai/text-embedding-3-small",
+			});
+		}
+		store.addMemory("user prefers tabs for indentation");
+		const hits = await searchMemories({
+			store,
+			config: DEFAULT_CONFIG,
+			query: "tabs indentation",
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+			limit: 5,
+		});
+		assert.ok(hits.some((memory) => memory.content.includes("tabs for indentation")));
+		store.close();
+	});
+
+	it("skips exact duplicate adds even without a tool model", async () => {
+		const store = tempStore();
+		const first = await addMemoryWithDedup({
+			store,
+			content: "User likes Go",
+			complete: null,
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		const second = await addMemoryWithDedup({
+			store,
+			content: "User likes Go",
+			complete: null,
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		assert.ok(first.memory);
+		assert.equal(second.skipped, true);
+		assert.equal(store.countMemories(), 1);
 		store.close();
 	});
 });

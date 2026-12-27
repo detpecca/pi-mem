@@ -2,15 +2,17 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveToolModel } from "./models.ts";
 import type { Completer, MemoryConfig } from "./types.ts";
 
-function assistantText(message: { content: Array<{ type: string; text?: string }>; errorMessage?: string; stopReason?: string }): string {
-	if (message.stopReason === "error") {
-		throw new Error(message.errorMessage || "Tool model request failed");
+export function assistantText(message: { content: Array<{ type: string; text?: string }>; errorMessage?: string; stopReason?: string }): string {
+	if (message.stopReason === "error" || message.stopReason === "aborted" || message.stopReason === "length") {
+		throw new Error(message.errorMessage || `Tool model request ${message.stopReason}`);
 	}
-	return message.content
+	const text = message.content
 		.filter((block) => block.type === "text" && typeof block.text === "string")
 		.map((block) => block.text)
 		.join("")
 		.trim();
+	if (!text) throw new Error("Tool model returned an empty reply");
+	return text;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
@@ -48,6 +50,7 @@ export function createToolCompleter(ctx: ExtensionContext, config: MemoryConfig)
 				{ reasoning: "minimal", signal },
 			);
 			const message = await stream.result();
+			if (signal.aborted) throw new Error("Tool model request aborted");
 			return assistantText(message);
 		} finally {
 			dispose();

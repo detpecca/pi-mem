@@ -63,7 +63,7 @@ export class MemoryService {
 		}
 		this.abort.abort();
 		const wait = Promise.allSettled([...this.pending]);
-		await Promise.race([wait, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+		await Promise.race([wait, new Promise((resolve) => setTimeout(resolve, 35_000))]);
 		this.store?.close();
 		this.store = null;
 		this.sleep = null;
@@ -147,7 +147,7 @@ export class MemoryService {
 			projectPath: project.path,
 			embed: this.embedder(),
 			embeddingModel: embeddingKey(this.config.embedding),
-			limit,
+			limit: limit === undefined ? undefined : Math.min(20, Math.max(1, Math.round(limit))),
 		});
 		this.track(job);
 		return job;

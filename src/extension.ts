@@ -312,12 +312,17 @@ Do NOT use memory_operate proactively. Automatic extraction already runs after t
 						);
 						return;
 					}
-					const match =
-						service.store?.listArchive(200).find((entry) => entry.id === tail || entry.id.startsWith(tail)) ?? null;
-					if (!match) {
+					const matches =
+						service.store?.listArchive(200).filter((entry) => entry.id === tail || entry.id.startsWith(tail)) ?? [];
+					if (matches.length === 0) {
 						notify(ctx, "Archive entry not found.", "warning");
 						return;
 					}
+					if (matches.length > 1) {
+						notify(ctx, `Ambiguous archive id prefix ${tail}. Use a longer id.`, "warning");
+						return;
+					}
+					const match = matches[0];
 					service.store?.restoreArchive(match.id);
 					void service.fillMissing();
 					notify(ctx, "Memory restored from archive. Missing embeddings will be filled in the background.");

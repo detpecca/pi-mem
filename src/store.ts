@@ -263,7 +263,7 @@ export class MemoryStore {
 		for (const row of rows) {
 			try {
 				const parsed = JSON.parse(row.embedding_json) as unknown;
-				if (!Array.isArray(parsed)) continue;
+				if (!Array.isArray(parsed) || parsed.some((value) => typeof value !== "number" || !Number.isFinite(value))) continue;
 				cache.push({
 					memory: toMemory(row),
 					embedding: parsed as number[],
@@ -655,6 +655,12 @@ export class MemoryStore {
 		const exact = this.getMemory(trimmed);
 		if (exact) return [exact];
 		return this.allMemories().filter((memory) => memory.id === trimmed || memory.id.startsWith(trimmed));
+	}
+
+	purgeHistory(retentionDays = 90, now = new Date()): void {
+		const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+		this.db.prepare("DELETE FROM extracted_turns WHERE extracted_at < ?").run(cutoff);
+		this.db.prepare("DELETE FROM memory_sleep_runs WHERE started_at < ? AND status != 'running'").run(cutoff);
 	}
 
 	claimExtraction(sessionId: string, messageId: string): boolean {

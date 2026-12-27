@@ -88,10 +88,11 @@ async function embedGoogle(
 ): Promise<number[]> {
 	const baseUrl = embedding.baseUrl || auth.baseUrl || defaultBaseUrl(embedding.provider);
 	const model = embedding.model || "text-embedding-004";
-	const key = auth.apiKey ? `?key=${encodeURIComponent(auth.apiKey)}` : "";
-	const response = await fetch(`${joinUrl(baseUrl, `models/${model}:embedContent`)}${key}`, {
+	const headers: Record<string, string> = { "Content-Type": "application/json", ...(auth.headers ?? {}) };
+	if (auth.apiKey) headers["x-goog-api-key"] = auth.apiKey;
+	const response = await fetch(joinUrl(baseUrl, `models/${model}:embedContent`), {
 		method: "POST",
-		headers: { "Content-Type": "application/json", ...(auth.headers ?? {}) },
+		headers,
 		body: JSON.stringify({
 			model: `models/${model}`,
 			content: { parts: [{ text }] },
