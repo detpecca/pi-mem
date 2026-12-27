@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeConfig, parseModelRef } from "../src/config.ts";
-import { formatExtractionPrompt, findSlidingWindowExactDuplicate, parseJsonObject, parseMemoryOperations } from "../src/extract-helpers.ts";
+import { formatExtractionPrompt, findSlidingWindowExactDuplicate, parseIdArray, parseJsonObject, parseMemoryOperations } from "../src/extract-helpers.ts";
 import { memoryLanguage } from "../src/language.ts";
 import { projectRankScore } from "../src/project.ts";
 import { formatMemoriesForContext } from "../src/prompts.ts";
@@ -73,6 +73,23 @@ describe("extraction helpers", () => {
 			reason: "same",
 		});
 		assert.equal(parseJsonObject('{"isDuplicate": false'), null);
+		assert.deepEqual(
+			parseMemoryOperations('Prior context: []\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
+			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
+		);
+		assert.deepEqual(
+			parseMemoryOperations('["NO_MEMORY"]\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
+			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
+		);
+		assert.deepEqual(
+			parseMemoryOperations('Keywords: ["pnpm"]\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
+			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
+		);
+		assert.deepEqual(parseJsonObject('{"result":{"isDuplicate": true, "reason": "same"}}'), {
+			isDuplicate: true,
+			reason: "same",
+		});
+		assert.deepEqual(parseIdArray('{"ids":["temp-1","temp-2"]}'), ["temp-1", "temp-2"]);
 	});
 
 	it("treats overlapping exact text as a sliding-window duplicate", () => {

@@ -323,7 +323,7 @@ describe("review fixes", () => {
 			embeddingModel: "openai/text-embedding-3-small",
 			limit: 1,
 		});
-		assert.equal(hits[0]?.content, "user prefers tabs for indentation");
+		assert.equal(hits[0]?.content, "embedded tabs memory");
 		store.close();
 	});
 

@@ -74,7 +74,6 @@ function scanJsonValues(text: string): unknown[] {
 		if (!slice) continue;
 		try {
 			values.push(JSON.parse(slice));
-			i += slice.length - 1;
 		} catch {
 			/* keep scanning */
 		}
@@ -82,17 +81,17 @@ function scanJsonValues(text: string): unknown[] {
 	return values;
 }
 
-function looksLikeMemoryOps(value: unknown[]): boolean {
-	if (value.length === 0) return true;
-	return value.every((item) => {
-		if (item === "NO_MEMORY" || typeof item === "string") return true;
-		return Boolean(item && typeof item === "object" && ("content" in item || "operation" in item));
-	});
+function isStructuredMemoryOps(value: unknown[]): boolean {
+	return value.some((item) => Boolean(item && typeof item === "object" && ("content" in item || "operation" in item)));
+}
+
+function isNoMemoryArray(value: unknown[]): boolean {
+	return value.length === 0 || value.every((item) => item === "NO_MEMORY");
 }
 
 function findJsonArray(text: string): unknown[] | null {
 	const arrays = scanJsonValues(text).filter((value): value is unknown[] => Array.isArray(value));
-	return arrays.find(looksLikeMemoryOps) ?? arrays[0] ?? null;
+	return arrays.find(isStructuredMemoryOps) ?? arrays.find(isNoMemoryArray) ?? null;
 }
 
 export function parseMemoryOperations(text: string): ParsedMemoryOp[] | null {
@@ -126,6 +125,11 @@ export function parseJsonObject(text: string): Record<string, unknown> | null {
 	return objects.find((value) => "isDuplicate" in value) ?? objects[0] ?? null;
 }
 
+function findIdArray(text: string): unknown[] | null {
+	const arrays = scanJsonValues(text).filter((value): value is unknown[] => Array.isArray(value));
+	return arrays.find((value) => value.every((item) => typeof item === "string")) ?? null;
+}
+
 export function parseIndexArray(text: string): number[] {
 	const match = text.match(/\[[\d,\s]*\]/);
 	if (!match) return [];
@@ -138,7 +142,7 @@ export function parseIndexArray(text: string): number[] {
 }
 
 export function parseIdArray(text: string): string[] | null {
-	const parsed = findJsonArray(text);
+	const parsed = findIdArray(text);
 	if (!parsed) return null;
 	return parsed.filter((id): id is string => typeof id === "string");
 }
