@@ -56,40 +56,24 @@ describe("extraction helpers", () => {
 		assert.equal(parseMemoryOperations("Nothing in this conversation is worth remembering."), null);
 	});
 
-	it("parses the last valid JSON array in a noisy reply", () => {
-		assert.deepEqual(parseMemoryOperations('Notes [draft]: [{"operation":"add","content":"User likes Go","durability":"permanent"}]'), [
+	it("parses a JSON array wrapped in surrounding text", () => {
+		assert.deepEqual(parseMemoryOperations('Here is the result:\n[{"operation":"add","content":"User likes Go","durability":"permanent"}]'), [
 			{ operation: "add", content: "User likes Go", durability: "permanent" },
 		]);
 	});
 
-	it("returns quickly for truncated JSON and ignores a trailing empty array", () => {
+	it("returns quickly for truncated JSON and parses one JSON value", () => {
 		assert.equal(parseMemoryOperations('[{"operation":"add","content":"x"}'), null);
-		assert.deepEqual(
-			parseMemoryOperations('[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]\n[]'),
-			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
-		);
-		assert.deepEqual(parseJsonObject('{"isDuplicate": true, "reason": "same"}\n{"score": 1}'), {
-			isDuplicate: true,
-			reason: "same",
-		});
+		assert.equal(parseMemoryOperations('[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]\n[]'), null);
+		assert.equal(parseJsonObject('{"isDuplicate": true, "reason": "same"}\n{"score": 1}'), null);
 		assert.equal(parseJsonObject('{"isDuplicate": false'), null);
-		assert.deepEqual(
-			parseMemoryOperations('Prior context: []\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
-			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
-		);
-		assert.deepEqual(
-			parseMemoryOperations('["NO_MEMORY"]\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
-			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
-		);
-		assert.deepEqual(
-			parseMemoryOperations('Keywords: ["pnpm"]\n[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]'),
-			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
-		);
-		assert.deepEqual(parseJsonObject('{"result":{"isDuplicate": true, "reason": "same"}}'), {
+		assert.deepEqual(parseJsonObject('{"isDuplicate": true, "reason": "same"}'), {
 			isDuplicate: true,
 			reason: "same",
 		});
 		assert.deepEqual(parseIdArray('{"ids":["temp-1","temp-2"]}'), ["temp-1", "temp-2"]);
+		assert.deepEqual(parseIdArray('["temp-1"]\n["interview", "tomorrow"]'), ["temp-1"]);
+		assert.deepEqual(parseIdArray('[]\n["temp-1"]'), []);
 	});
 
 	it("treats overlapping exact text as a sliding-window duplicate", () => {

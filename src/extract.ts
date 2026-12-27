@@ -1,7 +1,7 @@
 import { MEMORY_TIME_RULES, memoryTemporalContext } from "./chronology.ts";
 import { findSlidingWindowExactDuplicate, parseIdArray, parseIndexArray, parseJsonObject, parseMemoryOperations, formatExtractionPrompt } from "./extract-helpers.ts";
 import { memoriesLanguage, memoryLanguage, memoryLanguageLine } from "./language.ts";
-import { MEMORY_SUMMARIZATION_PROMPT, TEMPORARY_MEMORY_CLEANUP_PROMPT } from "./prompts.ts";
+import { DEDUP_EXAMPLE_REASON, MEMORY_SUMMARIZATION_PROMPT, TEMPORARY_MEMORY_CLEANUP_PROMPT } from "./prompts.ts";
 import type { MemoryStore } from "./store.ts";
 import type { Completer, Embedder, Memory, MemoryConfig, MemoryMetadata, MemoryOriginAnchor } from "./types.ts";
 
@@ -148,7 +148,7 @@ Is the new memory essentially a duplicate of any existing memory? Consider it a 
 It is NOT a duplicate if it adds a materially new fact, constraint, or detail not present in any existing memory.
 
 Respond with ONLY a JSON object:
-- If duplicate: {"isDuplicate": true, "reason": "brief explanation", "duplicateOf": <number>}
+- If duplicate: {"isDuplicate": true, "reason": "${DEDUP_EXAMPLE_REASON}", "duplicateOf": <number>}
 - If not duplicate: {"isDuplicate": false}
 
 Prefer keeping the store clean: when the new memory adds no genuinely new information, mark it a duplicate.`;
@@ -351,9 +351,9 @@ ${options.conversationText}
 Temporary memories:
 ${memoryList}`;
 	try {
+		const allowed = new Set(temporary.map((memory) => memory.id));
 		const ids = parseIdArray(await options.complete(TEMPORARY_MEMORY_CLEANUP_PROMPT, prompt));
 		if (!ids) return;
-		const allowed = new Set(temporary.map((memory) => memory.id));
 		for (const id of ids) {
 			if (!allowed.has(id)) continue;
 			const memory = options.store.getMemory(id);

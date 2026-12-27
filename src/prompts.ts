@@ -1,5 +1,14 @@
 import { MEMORY_TIME_RULES } from "./chronology.ts";
 
+export const EXTRACTION_EXAMPLE_CONTENTS = [
+	"User is a backend developer who prefers Go over Python",
+	"这个仓库用 pnpm，提交信息用英文",
+] as const;
+
+export const DEDUP_EXAMPLE_REASON = "brief explanation";
+
+export const CLEANUP_EXAMPLE_IDS = ["abc123", "def456"] as const;
+
 export const MEMORY_SUMMARIZATION_PROMPT = `You are a memory management assistant for a coding agent. Your task is to extract ONLY truly important, reusable information that will be valuable across multiple future conversations.
 
 ${MEMORY_TIME_RULES}
@@ -86,8 +95,8 @@ Each object should have:
 
 Example of GOOD memories:
 [
-  {"operation": "add", "content": "User is a backend developer who prefers Go over Python", "durability": "permanent"},
-  {"operation": "add", "content": "这个仓库用 pnpm，提交信息用英文", "durability": "permanent"}
+  {"operation": "add", "content": "${EXTRACTION_EXAMPLE_CONTENTS[0]}", "durability": "permanent"},
+  {"operation": "add", "content": "${EXTRACTION_EXAMPLE_CONTENTS[1]}", "durability": "permanent"}
 ]
 
 Example of BAD memories (DO NOT create these):
@@ -123,7 +132,7 @@ A temporary memory should be KEPT if:
 
 Respond with ONLY a JSON array of memory IDs that should be deleted.
 - If no memories should be deleted, respond with []
-- Example: ["abc123", "def456"] means delete memories with those IDs
+- Example: ["${CLEANUP_EXAMPLE_IDS[0]}", "${CLEANUP_EXAMPLE_IDS[1]}"] means delete memories with those IDs
 
 Be conservative - when in doubt, keep the memory. Only delete memories that are clearly outdated or irrelevant.`;
 

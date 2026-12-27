@@ -1,4 +1,5 @@
 import { QUERY_REWRITE_INSTRUCTIONS, formatMemoriesForContext } from "./prompts.ts";
+import { rankByWords } from "./words.ts";
 import type { MemoryStore } from "./store.ts";
 import type { Completer, Embedder, MemoryConfig, MemoryWithScore } from "./types.ts";
 
@@ -58,6 +59,7 @@ export async function retrieveMemories(options: {
 						)
 					: [],
 				config.maxRetrievedMemories,
+				query,
 			);
 			if (used.length > 0) {
 				return { context: formatMemoriesForContext(used, projectPath), used, mode: "vector" };
@@ -75,7 +77,19 @@ export async function retrieveMemories(options: {
 	return { context: formatMemoriesForContext(used, projectPath), used, mode: "words" };
 }
 
-function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: number): MemoryWithScore[] {
+function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: number, query = ""): MemoryWithScore[] {
+	if (limit === 1 && primary[0] && extra[0]) {
+		const ranked = rankByWords(query, [
+			{ id: primary[0].id, content: primary[0].content },
+			...extra.map((memory) => ({ id: memory.id, content: memory.content })),
+		]);
+		const vectorWord = ranked.find((hit) => hit.id === primary[0].id)?.score ?? 0;
+		const bestExtra = extra
+			.map((memory) => ({ memory, score: ranked.find((hit) => hit.id === memory.id)?.score ?? 0 }))
+			.sort((a, b) => b.score - a.score)[0];
+		if (bestExtra && bestExtra.score > vectorWord) return [bestExtra.memory];
+		return [primary[0]];
+	}
 	const seen = new Set<string>();
 	const merged: MemoryWithScore[] = [];
 	for (const memory of primary) {
@@ -134,6 +148,7 @@ export async function searchMemories(options: {
 						options.embeddingModel,
 					),
 					limit,
+					options.query,
 				);
 			}
 		} catch {

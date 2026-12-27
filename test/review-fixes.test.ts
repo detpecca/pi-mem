@@ -323,7 +323,75 @@ describe("review fixes", () => {
 			embeddingModel: "openai/text-embedding-3-small",
 			limit: 1,
 		});
-		assert.equal(hits[0]?.content, "embedded tabs memory");
+		assert.equal(hits[0]?.content, "user prefers tabs for indentation");
+		store.close();
+	});
+
+	it("keeps the stronger vector hit when retrieval limit is 1", async () => {
+		const store = tempStore();
+		store.addMemory("semantic best match about rust ownership and borrowing", {
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("notes about rust ownership");
+		const hits = await searchMemories({
+			store,
+			config: DEFAULT_CONFIG,
+			query: "rust ownership",
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+			limit: 1,
+		});
+		assert.equal(hits[0]?.content, "semantic best match about rust ownership and borrowing");
+		store.close();
+	});
+
+	it("stores a memory from a single extraction JSON array", async () => {
+		const store = tempStore();
+		const result = await extractFromConversation({
+			store,
+			config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+			turns: [
+				{ id: "u1", role: "user", text: "请记住我用 pnpm", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+				{ id: "a1", role: "assistant", text: "好的", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+			],
+			complete: async (_system, user) => {
+				if (user.includes("Extract memories")) {
+					return '[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]';
+				}
+				return '{"isDuplicate": false}';
+			},
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+			sessionId: "s1",
+			messageId: "a1",
+		});
+		assert.equal(result.created[0]?.content, "用户偏好 pnpm");
+		store.close();
+	});
+
+	it("archives the temporary memory id from the cleanup JSON array", async () => {
+		const store = tempStore();
+		const memory = store.addMemory("interview tomorrow about rust", { metadata: { durability: "temporary" } });
+		const result = await extractFromConversation({
+			store,
+			config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+			turns: [
+				{ id: "u1", role: "user", text: "the interview tomorrow is done", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+				{ id: "a1", role: "assistant", text: "noted", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+			],
+			complete: async (_system, user) => {
+				if (user.includes("Extract memories")) return '["NO_MEMORY"]';
+				if (user.includes("Temporary memories")) return `["${memory.id}"]`;
+				return '{"isDuplicate": false}';
+			},
+			embed: null,
+			embeddingModel: "openai/text-embedding-3-small",
+			sessionId: "s1",
+			messageId: "a1",
+		});
+		assert.equal(result.deleted[0]?.id, memory.id);
+		assert.equal(store.getMemory(memory.id), null);
 		store.close();
 	});
 
