@@ -326,7 +326,7 @@ export class MemoryStore {
 		if (!row) return null;
 		try {
 			const parsed = JSON.parse(row.embedding) as unknown;
-			return Array.isArray(parsed) ? parsed.filter((n): n is number => typeof n === "number") : null;
+			return Array.isArray(parsed) && parsed.every((n) => typeof n === "number" && Number.isFinite(n)) ? (parsed as number[]) : null;
 		} catch {
 			return null;
 		}
@@ -337,12 +337,12 @@ export class MemoryStore {
 			model
 				? this.db.prepare("SELECT memory_id, embedding, model, dims FROM memory_embeddings WHERE model = ?").all(model)
 				: this.db.prepare("SELECT memory_id, embedding, model, dims FROM memory_embeddings").all()
-		) as Array<{ memory_id: string; embedding: string; model: string; dims: number }>;
+		) as unknown as Array<{ memory_id: string; embedding: string; model: string; dims: number }>;
 		const out: Array<{ id: string; embedding: number[]; model: string; dims: number }> = [];
 		for (const row of rows) {
 			try {
 				const parsed = JSON.parse(row.embedding) as unknown;
-				if (Array.isArray(parsed)) {
+				if (Array.isArray(parsed) && parsed.every((value) => typeof value === "number" && Number.isFinite(value))) {
 					out.push({ id: row.memory_id, embedding: parsed as number[], model: row.model, dims: row.dims });
 				}
 			} catch {

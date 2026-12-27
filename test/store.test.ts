@@ -79,6 +79,19 @@ describe("MemoryStore", () => {
 		store.close();
 	});
 
+	it("skips non-numeric embeddings during sleep reads", () => {
+		const store = tempStore();
+		const memory = store.addMemory("broken vector");
+		store.db.prepare("INSERT INTO memory_embeddings (memory_id, embedding, model, dims) VALUES (?, ?, ?, ?)").run(
+			memory.id,
+			JSON.stringify([1, "x"]),
+			"test/model",
+			2,
+		);
+		assert.equal(store.allEmbeddings().length, 0);
+		store.close();
+	});
+
 	it("matches memories by id prefix", () => {
 		const store = tempStore();
 		const memory = store.addMemory("User prefers pnpm");

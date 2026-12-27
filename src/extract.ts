@@ -53,15 +53,37 @@ async function findCandidates(
 				})
 			: [];
 	const wordHits = store.searchByWords(text, { limit: wide, touch: false });
+	const projectVector = vectorHits.filter((hit) => sameProject(hit, projectPath));
+	const projectWords = wordHits.filter((hit) => sameProject(hit, projectPath));
 	const merged: Array<Memory & { score: number }> = [];
 	const seen = new Set<string>();
-	for (const hit of [...vectorHits, ...wordHits]) {
-		if (seen.has(hit.id) || !sameProject(hit, projectPath)) continue;
-		seen.add(hit.id);
-		merged.push(hit);
+	for (const hit of projectVector) {
 		if (merged.length >= limit) break;
+		merged.push(hit);
+		seen.add(hit.id);
+	}
+	for (const hit of projectWords) {
+		if (seen.has(hit.id)) continue;
+		if (merged.length < limit) {
+			merged.push(hit);
+			seen.add(hit.id);
+			continue;
+		}
+		if (projectVector.length === 0) break;
+		merged[merged.length - 1] = hit;
+		break;
 	}
 	return merged;
+}
+
+function findExactTextDuplicate(store: MemoryStore, content: string, projectPath?: string): Memory | null {
+	const normalized = content.normalize("NFC").replace(/\s+/g, " ").trim();
+	return (
+		store.allMemories().find((memory) => {
+			if (!sameProject(memory, projectPath)) return false;
+			return memory.content.normalize("NFC").replace(/\s+/g, " ").trim() === normalized;
+		}) ?? null
+	);
 }
 
 function archiveDeleted(store: MemoryStore, memories: Memory[], archivedBy: string): Memory[] {
@@ -91,8 +113,7 @@ export async function addMemoryWithDedup(options: {
 		embeddingModel: options.embeddingModel,
 		projectPath,
 	});
-	const normalized = trimmed.normalize("NFC").replace(/\s+/g, " ").trim();
-	const exactText = candidates.find((memory) => memory.content.normalize("NFC").replace(/\s+/g, " ").trim() === normalized);
+	const exactText = findExactTextDuplicate(options.store, trimmed, projectPath);
 	if (exactText) {
 		return { memory: null, skipped: true, reason: `exact duplicate of ${exactText.id}` };
 	}
@@ -127,17 +148,11 @@ Respond with ONLY a JSON object:
 - If not duplicate: {"isDuplicate": false}
 
 Prefer keeping the store clean: when the new memory adds no genuinely new information, mark it a duplicate.`;
-			try {
-				const reply = await options.complete("You judge whether a new memory is redundant.", prompt);
-				const parsed = parseJsonObject(reply);
-				if (!parsed) {
-					return { memory: null, skipped: true, reason: "dedup reply was not valid JSON" };
-				}
-				if (parsed.isDuplicate === true) {
-					return { memory: null, skipped: true, reason: typeof parsed.reason === "string" ? parsed.reason : "duplicate" };
-				}
-			} catch {
-				return { memory: null, skipped: true, reason: "dedup model failed" };
+			const reply = await options.complete("You judge whether a new memory is redundant.", prompt);
+			const parsed = parseJsonObject(reply);
+			if (!parsed) throw new Error("dedup reply was not valid JSON");
+			if (parsed.isDuplicate === true) {
+				return { memory: null, skipped: true, reason: typeof parsed.reason === "string" ? parsed.reason : "duplicate" };
 			}
 		}
 	}

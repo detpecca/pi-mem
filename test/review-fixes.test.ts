@@ -230,6 +230,58 @@ describe("review fixes", () => {
 		store.close();
 	});
 
+	it("keeps vector hits when a missing-embedding memory exists", async () => {
+		const store = tempStore();
+		for (let i = 0; i < 5; i++) {
+			store.addMemory(`semantic only memory ${i} zzqx`, {
+				embedding: [1, 0, 0],
+				embeddingModel: "openai/text-embedding-3-small",
+			});
+		}
+		store.addMemory("unrelated note without vector");
+		for (let i = 0; i < 5; i++) {
+			store.addMemory(`rust ownership decoy ${i}`);
+		}
+		const result = await retrieveMemories({
+			store,
+			config: { ...DEFAULT_CONFIG, queryRewriting: false, maxRetrievedMemories: 5 },
+			query: "rust ownership",
+			complete: null,
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		assert.equal(result.mode, "vector");
+		assert.ok(result.used.some((memory) => memory.content.includes("semantic only memory")));
+		store.close();
+	});
+
+	it("does not mark a turn extracted when dedup fails", async () => {
+		const store = tempStore();
+		store.addMemory("用户偏好 pnpm 作为包管理器");
+		const turns = [
+			{ id: "u1", role: "user" as const, text: "请记住我喜欢使用 pnpm", sentAt: "2026-12-26T00:00:00.000Z", timeZone: "UTC" },
+			{ id: "a1", role: "assistant" as const, text: "好的", sentAt: "2026-12-26T00:00:01.000Z", timeZone: "UTC" },
+		];
+		await assert.rejects(() =>
+			extractFromConversation({
+				store,
+				config: { ...DEFAULT_CONFIG, toolModel: "openai/gpt-4o-mini" },
+				turns,
+				complete: async (_system, user) =>
+					user.includes("Extract memories")
+						? '[{"operation":"add","content":"用户喜欢使用 pnpm","durability":"permanent"}]'
+						: "not json",
+				embed: null,
+				embeddingModel: "openai/text-embedding-3-small",
+				sessionId: "s1",
+				messageId: "a1",
+			}),
+		);
+		assert.equal(store.wasExtracted("s1", "a1"), false);
+		assert.equal(store.countMemories(), 1);
+		store.close();
+	});
+
 	it("skips exact duplicate adds even without a tool model", async () => {
 		const store = tempStore();
 		const first = await addMemoryWithDedup({

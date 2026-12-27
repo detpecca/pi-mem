@@ -83,14 +83,21 @@ export function parseMemoryOperations(text: string): ParsedMemoryOp[] | null {
 }
 
 export function parseJsonObject(text: string): Record<string, unknown> | null {
-	const match = text.match(/\{[\s\S]*\}/);
-	if (!match) return null;
-	try {
-		const parsed = JSON.parse(match[0]) as unknown;
-		return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
-	} catch {
-		return null;
+	let idx = text.lastIndexOf("{");
+	while (idx >= 0) {
+		const slice = text.slice(idx);
+		const end = slice.lastIndexOf("}");
+		if (end > 0) {
+			try {
+				const parsed = JSON.parse(slice.slice(0, end + 1)) as unknown;
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+			} catch {
+				/* try an earlier object */
+			}
+		}
+		idx = text.lastIndexOf("{", idx - 1);
 	}
+	return null;
 }
 
 export function parseIndexArray(text: string): number[] {

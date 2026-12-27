@@ -51,7 +51,11 @@ export async function retrieveMemories(options: {
 			const used = mergeHits(
 				vectorHits,
 				store.hasMissingEmbeddings(options.embeddingModel)
-					? store.searchByWords(query, { limit: config.maxRetrievedMemories, projectPath, touch: false })
+					? missingEmbeddingHits(
+							store,
+							store.searchByWords(query, { limit: config.maxRetrievedMemories, projectPath, touch: false }),
+							options.embeddingModel,
+						)
 					: [],
 				config.maxRetrievedMemories,
 			);
@@ -72,15 +76,33 @@ export async function retrieveMemories(options: {
 }
 
 function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: number): MemoryWithScore[] {
-	const seen = new Set(primary.map((memory) => memory.id));
-	const reserved = extra.filter((memory) => !seen.has(memory.id));
-	const room = Math.max(0, limit - reserved.length);
-	const merged = [...primary.slice(0, room)];
-	for (const memory of reserved) {
+	const seen = new Set<string>();
+	const merged: MemoryWithScore[] = [];
+	for (const memory of primary) {
 		if (merged.length >= limit) break;
 		merged.push(memory);
+		seen.add(memory.id);
+	}
+	const extras = extra.filter((memory) => !seen.has(memory.id));
+	let replaceAt = merged.length - 1;
+	for (const memory of extras) {
+		if (merged.length < limit) {
+			merged.push(memory);
+			seen.add(memory.id);
+			continue;
+		}
+		if (primary.length === 0 || replaceAt < 1) break;
+		seen.delete(merged[replaceAt].id);
+		merged[replaceAt] = memory;
+		seen.add(memory.id);
+		replaceAt--;
 	}
 	return merged;
+}
+
+function missingEmbeddingHits(store: MemoryStore, hits: MemoryWithScore[], embeddingModel: string): MemoryWithScore[] {
+	const missing = new Set(store.memoriesNeedingEmbeddings(embeddingModel).map((memory) => memory.id));
+	return hits.filter((memory) => missing.has(memory.id));
 }
 
 export async function searchMemories(options: {
@@ -106,7 +128,11 @@ export async function searchMemories(options: {
 				if (!options.store.hasMissingEmbeddings(options.embeddingModel)) return hits;
 				return mergeHits(
 					hits,
-					options.store.searchByWords(options.query, { limit, projectPath: options.projectPath, touch: false }),
+					missingEmbeddingHits(
+						options.store,
+						options.store.searchByWords(options.query, { limit, projectPath: options.projectPath, touch: false }),
+						options.embeddingModel,
+					),
 					limit,
 				);
 			}
