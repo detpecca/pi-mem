@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { normalizeConfig, parseModelRef } from "../src/config.ts";
-import { formatExtractionPrompt, findSlidingWindowExactDuplicate, parseMemoryOperations } from "../src/extract-helpers.ts";
+import { formatExtractionPrompt, findSlidingWindowExactDuplicate, parseJsonObject, parseMemoryOperations } from "../src/extract-helpers.ts";
 import { memoryLanguage } from "../src/language.ts";
 import { projectRankScore } from "../src/project.ts";
 import { formatMemoriesForContext } from "../src/prompts.ts";
@@ -60,6 +60,19 @@ describe("extraction helpers", () => {
 		assert.deepEqual(parseMemoryOperations('Notes [draft]: [{"operation":"add","content":"User likes Go","durability":"permanent"}]'), [
 			{ operation: "add", content: "User likes Go", durability: "permanent" },
 		]);
+	});
+
+	it("returns quickly for truncated JSON and ignores a trailing empty array", () => {
+		assert.equal(parseMemoryOperations('[{"operation":"add","content":"x"}'), null);
+		assert.deepEqual(
+			parseMemoryOperations('[{"operation":"add","content":"用户偏好 pnpm","durability":"permanent"}]\n[]'),
+			[{ operation: "add", content: "用户偏好 pnpm", durability: "permanent" }],
+		);
+		assert.deepEqual(parseJsonObject('{"isDuplicate": true, "reason": "same"}\n{"score": 1}'), {
+			isDuplicate: true,
+			reason: "same",
+		});
+		assert.equal(parseJsonObject('{"isDuplicate": false'), null);
 	});
 
 	it("treats overlapping exact text as a sliding-window duplicate", () => {

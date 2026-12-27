@@ -282,6 +282,51 @@ describe("review fixes", () => {
 		store.close();
 	});
 
+	it("keeps more than one keyword-only delete candidate", async () => {
+		const store = tempStore();
+		for (let i = 0; i < 10; i++) {
+			store.addMemory(`pnpm vector candidate ${i}`, {
+				embedding: [1, 0, 0],
+				embeddingModel: "openai/text-embedding-3-small",
+			});
+		}
+		store.addMemory("这个仓库使用 pnpm 作为包管理器");
+		store.addMemory("pnpm 安装命令不要用 npm");
+		const deleted = await deleteMemoriesByQuery({
+			store,
+			query: "pnpm",
+			complete: async (_system, user) => {
+				const first = user.includes("这个仓库使用 pnpm 作为包管理器");
+				const second = user.includes("pnpm 安装命令不要用 npm");
+				assert.equal(first && second, true);
+				return "[9, 10]";
+			},
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		assert.equal(deleted.length, 2);
+		store.close();
+	});
+
+	it("lets a keyword-only memory win when retrieval limit is 1", async () => {
+		const store = tempStore();
+		store.addMemory("embedded tabs memory", {
+			embedding: [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+		});
+		store.addMemory("user prefers tabs for indentation");
+		const hits = await searchMemories({
+			store,
+			config: DEFAULT_CONFIG,
+			query: "tabs indentation",
+			embed: async () => [1, 0, 0],
+			embeddingModel: "openai/text-embedding-3-small",
+			limit: 1,
+		});
+		assert.equal(hits[0]?.content, "user prefers tabs for indentation");
+		store.close();
+	});
+
 	it("skips exact duplicate adds even without a tool model", async () => {
 		const store = tempStore();
 		const first = await addMemoryWithDedup({

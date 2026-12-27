@@ -91,7 +91,8 @@ function mergeHits(primary: MemoryWithScore[], extra: MemoryWithScore[], limit: 
 			seen.add(memory.id);
 			continue;
 		}
-		if (primary.length === 0 || replaceAt < 1) break;
+		const minKeep = limit <= 1 ? 0 : 1;
+		if (primary.length === 0 || replaceAt < minKeep) break;
 		seen.delete(merged[replaceAt].id);
 		merged[replaceAt] = memory;
 		seen.add(memory.id);

@@ -62,6 +62,8 @@ async function findCandidates(
 		merged.push(hit);
 		seen.add(hit.id);
 	}
+	let replaceAt = merged.length - 1;
+	const minKeep = limit <= 1 ? 0 : 1;
 	for (const hit of projectWords) {
 		if (seen.has(hit.id)) continue;
 		if (merged.length < limit) {
@@ -69,9 +71,11 @@ async function findCandidates(
 			seen.add(hit.id);
 			continue;
 		}
-		if (projectVector.length === 0) break;
-		merged[merged.length - 1] = hit;
-		break;
+		if (projectVector.length === 0 || replaceAt < minKeep) break;
+		seen.delete(merged[replaceAt].id);
+		merged[replaceAt] = hit;
+		seen.add(hit.id);
+		replaceAt--;
 	}
 	return merged;
 }

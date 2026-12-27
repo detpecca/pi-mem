@@ -40,22 +40,59 @@ export function findSlidingWindowExactDuplicate<T extends { content: string; met
 	return null;
 }
 
-function findJsonArray(text: string): unknown[] | null {
-	let idx = text.lastIndexOf("[");
-	while (idx >= 0) {
-		const slice = text.slice(idx);
-		const end = slice.lastIndexOf("]");
-		if (end > 0) {
-			try {
-				const parsed = JSON.parse(slice.slice(0, end + 1)) as unknown;
-				if (Array.isArray(parsed)) return parsed;
-			} catch {
-				/* try an earlier array */
-			}
+function extractJsonSlice(text: string, start: number): string | null {
+	const stack: string[] = [];
+	let inString = false;
+	let escape = false;
+	for (let i = start; i < text.length; i++) {
+		const ch = text[i];
+		if (inString) {
+			if (escape) escape = false;
+			else if (ch === "\\") escape = true;
+			else if (ch === '"') inString = false;
+			continue;
 		}
-		idx = text.lastIndexOf("[", idx - 1);
+		if (ch === '"') {
+			inString = true;
+			continue;
+		}
+		if (ch === "[" || ch === "{") stack.push(ch);
+		else if (ch === "]" || ch === "}") {
+			const open = stack.pop();
+			if ((ch === "]" && open !== "[") || (ch === "}" && open !== "{")) return null;
+			if (stack.length === 0) return text.slice(start, i + 1);
+		}
 	}
 	return null;
+}
+
+function scanJsonValues(text: string): unknown[] {
+	const values: unknown[] = [];
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] !== "[" && text[i] !== "{") continue;
+		const slice = extractJsonSlice(text, i);
+		if (!slice) continue;
+		try {
+			values.push(JSON.parse(slice));
+			i += slice.length - 1;
+		} catch {
+			/* keep scanning */
+		}
+	}
+	return values;
+}
+
+function looksLikeMemoryOps(value: unknown[]): boolean {
+	if (value.length === 0) return true;
+	return value.every((item) => {
+		if (item === "NO_MEMORY" || typeof item === "string") return true;
+		return Boolean(item && typeof item === "object" && ("content" in item || "operation" in item));
+	});
+}
+
+function findJsonArray(text: string): unknown[] | null {
+	const arrays = scanJsonValues(text).filter((value): value is unknown[] => Array.isArray(value));
+	return arrays.find(looksLikeMemoryOps) ?? arrays[0] ?? null;
 }
 
 export function parseMemoryOperations(text: string): ParsedMemoryOp[] | null {
@@ -83,21 +120,10 @@ export function parseMemoryOperations(text: string): ParsedMemoryOp[] | null {
 }
 
 export function parseJsonObject(text: string): Record<string, unknown> | null {
-	let idx = text.lastIndexOf("{");
-	while (idx >= 0) {
-		const slice = text.slice(idx);
-		const end = slice.lastIndexOf("}");
-		if (end > 0) {
-			try {
-				const parsed = JSON.parse(slice.slice(0, end + 1)) as unknown;
-				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-			} catch {
-				/* try an earlier object */
-			}
-		}
-		idx = text.lastIndexOf("{", idx - 1);
-	}
-	return null;
+	const objects = scanJsonValues(text).filter(
+		(value): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value)),
+	);
+	return objects.find((value) => "isDuplicate" in value) ?? objects[0] ?? null;
 }
 
 export function parseIndexArray(text: string): number[] {
